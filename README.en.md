@@ -12,6 +12,10 @@ The `rss_manage_subscription` LLM tool supports listing, discovering, creating, 
 
 `subscription_proxy_url` applies to discovery and new feeds only; existing proxies remain unchanged. Discovery verifies TLS and permits only public HTTP(S) addresses on standard ports. Authenticated or internal feeds remain configurable through the standard settings. Web access uses AstrBot's plugin API authorization; chat operations separately require administrator status.
 
+## QQ Official Proactive Delivery
+
+Since v0.10.0, QQ Official WebSocket and Webhook targets require explicit receipt support from AstrBot. Stock AstrBot 4.29.4 and 4.30.0 lack this capability: QQ Official proactive sends are deferred, and polling and aggregation keep pending items and their feed cursors. Other adapters are unchanged. A single message can include text and one image; messages requiring multiple sends are deferred because one accepted part does not confirm the rest.
+
 ## Positioning
 
 This project is not meant to be a drop-in clone of [`Soulter/astrbot_plugin_rss`](https://github.com/Soulter/astrbot_plugin_rss). Its current focus is broader:

@@ -182,6 +182,42 @@ class _RefreshableStarRenderer:
 
 
 class DispatcherTests(unittest.IsolatedAsyncioTestCase):
+    async def test_qq_official_without_receipt_does_not_send_or_confirm(self):
+        context = _FakeContext()
+        context.get_platform_inst = lambda _id: types.SimpleNamespace(
+            meta=lambda: types.SimpleNamespace(name="qq_official_webhook")
+        )
+        storage = _FakeStorage()
+        dispatcher = FeedDispatcher(context=context, config=self._build_config(), storage=storage)
+        dispatcher._build_text_message_chain = lambda *a, **kw: "payload"
+        result = await dispatcher.dispatch({"title": "Test", "feed_id": "feed-1"})
+        self.assertEqual(result.transient_failure_origins, ["default:GroupMessage:1"])
+        self.assertEqual(result.success_count, 0)
+        self.assertEqual(context.send_calls, 0)
+        self.assertEqual(storage.claims, [])
+
+    async def test_qq_receipt_is_strict_and_rejects_unsplittable_multi_media(self):
+        config = self._build_config()
+        config.targets[0].platform = "qq_official"
+        context = _FakeContext(send_results=[None, True])
+        context.supports_proactive_send_receipt = lambda _origin: True
+        storage = _FakeStorage()
+        dispatcher = FeedDispatcher(context=context, config=config, storage=storage)
+        payload = types.SimpleNamespace(chain=[
+            types.SimpleNamespace(type="Plain"), types.SimpleNamespace(type="Image"),
+            types.SimpleNamespace(type="Video"),
+        ])
+        dispatcher._build_text_message_chain = lambda *a, **kw: payload
+        item = {"title": "Test", "feed_id": "feed-1"}
+        self.assertEqual((await dispatcher.dispatch(item)).transient_failure_count, 1)
+        self.assertEqual(context.send_calls, 0)
+        payload.chain.pop()
+        self.assertEqual((await dispatcher.dispatch(item)).transient_failure_count, 1)
+        self.assertEqual(len(storage.confirms), 0)
+        self.assertEqual((await dispatcher.dispatch(item)).success_count, 1)
+        self.assertEqual(context.send_calls, 2)
+        self.assertEqual(len(storage.confirms), 1)
+
     async def test_pending_claim_is_retryable_and_sent_claim_is_final(self):
         storage = _FakeStorage()
         storage.claim_dispatch_status = AsyncMock(side_effect=["pending", "claimed", "sent"])

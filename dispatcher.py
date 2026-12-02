@@ -44,6 +44,8 @@ class FeedDispatcher:
     _IMAGE_HASH_MAX_BYTES = 8 * 1024 * 1024
     _INLINE_MEDIA_TIMEOUT_SECONDS = 15
     _INLINE_MEDIA_MAX_BYTES = 12 * 1024 * 1024
+    _QQ_OFFICIAL = frozenset(("qq_official", "qq_official_webhook"))
+    _QQ_SPLIT_MEDIA_TYPES = frozenset(("Image", "Video", "Record", "File"))
 
     def __init__(self, context, config: RSSConfig, storage=None, renderer=None) -> None:
         self.context = context
@@ -61,6 +63,11 @@ class FeedDispatcher:
             .lower()
             for target in self._target_map.values()
         }
+        self._configured_qq_origins = {
+            target.unified_msg_origin for target in self._target_map.values()
+            if str(target.platform or "").strip().lower() in self._QQ_OFFICIAL
+        }
+        self._receipt_warnings: dict[str, str] = {}
         self._job_target_origins = self._build_job_target_map(config)
         self._disabled_origins: dict[str, float] = {}
         self._daily_digest_image_renderer = DailyDigestImageRenderer()
@@ -1125,6 +1132,45 @@ class FeedDispatcher:
         if send_result is False:
             raise RuntimeError(f"context.send_message returned False origin={unified_msg_origin}")
 
+    def requires_proactive_receipt(self, origin: str) -> bool:
+        get_platform = getattr(self.context, "get_platform_inst", None)
+        if callable(get_platform):
+            platform = get_platform(origin.partition(":")[0])
+            if platform is not None:
+                return platform.meta().name in self._QQ_OFFICIAL
+        return origin in self._configured_qq_origins
+
+    def _defer_receipt(self, origin: str, result: DispatchResult, reason: str) -> None:
+        if self._receipt_warnings.get(origin) != reason:
+            logger.warning("postpone QQ official delivery origin=%s reason=%s", origin, reason)
+            self._receipt_warnings[origin] = reason
+        result.transient_failure_count += 1
+        result.transient_failure_origins.append(origin)
+
+    def _has_receipt_support(self, origin: str, result: DispatchResult) -> bool:
+        probe = getattr(self.context, "supports_proactive_send_receipt", None)
+        if callable(probe) and probe(origin) is True:
+            return True
+        self._defer_receipt(origin, result, "receipt_unavailable")
+        return False
+
+    def _can_confirm_payload(self, origin: str, result: DispatchResult, payload: Any, *, extra: bool = False) -> bool:
+        chain = getattr(payload, "chain", None)
+        if (
+            extra or not isinstance(chain, list) or not chain
+            or sum(getattr(part, "type", None) in self._QQ_SPLIT_MEDIA_TYPES for part in chain) > 1
+        ):
+            self._defer_receipt(origin, result, "requires_segment_receipts")
+            return False
+        self._receipt_warnings.pop(origin, None)
+        return True
+
+    async def _send_primary(self, origin: str, payload: Any, require_receipt: bool) -> None:
+        send_result = await self.context.send_message(origin, payload)
+        self._ensure_send_message_success(send_result, origin)
+        if require_receipt and send_result is not True:
+            raise RuntimeError(f"QQ official send missing explicit receipt origin={origin}")
+
     @staticmethod
     def _payload_debug_label(payload: Any) -> str:
         chain = getattr(payload, "chain", None)
@@ -1149,6 +1195,9 @@ class FeedDispatcher:
             if self._is_origin_temporarily_disabled(unified_msg_origin):
                 result.skipped_disabled_count += 1
                 result.skipped_disabled_origins.append(unified_msg_origin)
+                continue
+            require_receipt = self.requires_proactive_receipt(unified_msg_origin)
+            if require_receipt and not self._has_receipt_support(unified_msg_origin, result):
                 continue
             target_item = self._item_for_origin(item, unified_msg_origin)
             if self._is_compact_item(target_item):
@@ -1189,12 +1238,15 @@ class FeedDispatcher:
                     result.transient_failure_origins.append(unified_msg_origin)
                     continue
 
+            if require_receipt and not self._can_confirm_payload(
+                unified_msg_origin, result, payload, extra=bool(extra_payloads),
+            ):
+                continue
             fingerprint = await self._build_dispatch_fingerprint(target_item, unified_msg_origin, hashes)
             if not await self._claim_for_origin(fingerprint, unified_msg_origin, result):
                 continue
             try:
-                send_result = await self.context.send_message(unified_msg_origin, payload)
-                self._ensure_send_message_success(send_result, unified_msg_origin)
+                await self._send_primary(unified_msg_origin, payload, require_receipt)
                 result.success_count += 1
                 result.success_origins.append(unified_msg_origin)
                 await self._confirm_dispatch(fingerprint)
@@ -1346,11 +1398,16 @@ class FeedDispatcher:
                 result.skipped_disabled_origins.append(unified_msg_origin)
                 continue
             fingerprint = await self._build_aggregate_digest_fingerprint(digest, unified_msg_origin)
+            require_receipt = self.requires_proactive_receipt(unified_msg_origin)
+            if require_receipt and not (
+                self._has_receipt_support(unified_msg_origin, result)
+                and self._can_confirm_payload(unified_msg_origin, result, payload)
+            ):
+                continue
             if not await self._claim_for_origin(fingerprint, unified_msg_origin, result):
                 continue
             try:
-                send_result = await self.context.send_message(unified_msg_origin, payload)
-                self._ensure_send_message_success(send_result, unified_msg_origin)
+                await self._send_primary(unified_msg_origin, payload, require_receipt)
                 result.success_count += 1
                 result.success_origins.append(unified_msg_origin)
                 await self._confirm_dispatch(fingerprint)
@@ -1412,11 +1469,16 @@ class FeedDispatcher:
                 result.skipped_disabled_origins.append(unified_msg_origin)
                 continue
             fingerprint = await self._build_daily_digest_fingerprint(digest, unified_msg_origin)
+            require_receipt = self.requires_proactive_receipt(unified_msg_origin)
+            if require_receipt and not (
+                self._has_receipt_support(unified_msg_origin, result)
+                and self._can_confirm_payload(unified_msg_origin, result, payload)
+            ):
+                continue
             if not await self._claim_for_origin(fingerprint, unified_msg_origin, result):
                 continue
             try:
-                send_result = await self.context.send_message(unified_msg_origin, payload)
-                self._ensure_send_message_success(send_result, unified_msg_origin)
+                await self._send_primary(unified_msg_origin, payload, require_receipt)
                 result.success_count += 1
                 result.success_origins.append(unified_msg_origin)
                 await self._confirm_dispatch(fingerprint)

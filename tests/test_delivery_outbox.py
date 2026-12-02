@@ -7,6 +7,25 @@ from delivery_outbox import DeliveryCandidate, DeliveryOutbox
 
 
 class DeliveryOutboxTests(unittest.TestCase):
+    def test_only_pending_receipt_origins_hold_their_own_feed_cursor_across_reopen(self):
+        self.outbox.seed_feed_states([("job", "receipt-feed", {"etag": "old"})])
+        self.outbox.enqueue("job", [
+            self.candidate("receipt", feed="receipt-feed", origins=("first", "second")),
+            self.candidate("legacy", feed="legacy-feed", origins=("second",)),
+        ])
+        updates = {"receipt-feed": {"etag": "new"}, "legacy-feed": {"etag": "other"}}
+        restored = DeliveryOutbox(self.path)
+        self.assertEqual(
+            restored.advance_drained_feed_states("job", updates, ("first",)), {"legacy-feed"},
+        )
+        self.assertEqual(restored.feed_states("job")["receipt-feed"], {"etag": "old"})
+        row, = restored.entries("job", 5, feed_ids=("receipt-feed",), origins=("first",))
+        restored.confirm("job", [(row.row_id, "first")])
+        self.assertEqual(
+            restored.advance_drained_feed_states("job", updates, ("first",)), set(updates),
+        )
+        self.assertEqual(restored.feed_states("job"), updates)
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)

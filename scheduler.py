@@ -1109,7 +1109,14 @@ class RSSScheduler:
             failed_feed_ids = list(self._job_feed_ids(job))
             fetched_count = pushed_count = 0
             errors = []
+            receipt_origins = ()
+            deferred_feed_updates = {}
             try:
+                check_receipt = getattr(self._dispatcher, "requires_proactive_receipt", None)
+                if callable(check_receipt):
+                    receipt_origins = tuple(
+                        origin for origin in self._job_delivery_origins(job) if check_receipt(origin) is True
+                    )
                 await self._ensure_subscription_registry()
                 self._prune_job_outbox(job)
                 feed_state_map = await self._job_feed_states(job)
@@ -1140,10 +1147,13 @@ class RSSScheduler:
                     if new_origins and set(new_origins) == origins:
                         continue
                     feed_updates[feed_id] = dict(feed_meta[feed_id], last_success_time=now_ts, bootstrap_done=True)
-                # Candidates and job-local cursors commit together; the shared status follows.
-                self._outbox.enqueue(job.id, candidates, feed_updates=feed_updates)
-                for feed_id, state in feed_updates.items():
-                    await self._storage.update_feed_state(feed_id, **state)
+                # Receipt-gated feeds commit their cursors only after the protected targets drain.
+                self._outbox.enqueue(job.id, candidates, feed_updates=None if receipt_origins else feed_updates)
+                if receipt_origins:
+                    deferred_feed_updates = feed_updates
+                else:
+                    for feed_id, state in feed_updates.items():
+                        await self._storage.update_feed_state(feed_id, **state)
             except Exception as exc:
                 errors.append(f"{type(exc).__name__}: {exc}")
                 logger.exception("job=%s poll failed", job.id)
@@ -1152,6 +1162,14 @@ class RSSScheduler:
                 self._prune_job_outbox(job)
                 pushed_count = await self._deliver_job_batch(job, ttl_seconds)
                 await self._flush_delivery_receipts(job, ttl_seconds)
+                if deferred_feed_updates:
+                    # Leave the old conditional token in place until these QQ targets have resolved.
+                    advanced = self._outbox.advance_drained_feed_states(
+                        job.id, deferred_feed_updates, receipt_origins,
+                    )
+                    for feed_id, state in deferred_feed_updates.items():
+                        if feed_id in advanced:
+                            await self._storage.update_feed_state(feed_id, **state)
             except Exception as exc:
                 errors.append(f"{type(exc).__name__}: {exc}")
                 logger.exception("job=%s delivery failed", job.id)

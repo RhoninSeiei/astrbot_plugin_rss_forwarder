@@ -125,12 +125,35 @@ class DeliveryOutbox:
                     "INSERT INTO outbox_key (job_id, seen_key, item_id) VALUES (?, ?, ?)",
                     ((job_id, key, cursor.lastrowid) for key in dict.fromkeys(candidate.seen_keys)),
                 )
-            if feed_updates:
-                connection.executemany(
-                    """INSERT INTO job_feed_cursor (job_id, feed_id, state) VALUES (?, ?, ?)
-                       ON CONFLICT (job_id, feed_id) DO UPDATE SET state = excluded.state""",
-                    ((job_id, feed_id, json.dumps(state)) for feed_id, state in feed_updates.items()),
+            self._write_feed_states(connection, job_id, feed_updates or {})
+
+    @staticmethod
+    def _write_feed_states(connection, job_id: str, updates: dict[str, dict]) -> None:
+        connection.executemany(
+            """INSERT INTO job_feed_cursor (job_id, feed_id, state) VALUES (?, ?, ?)
+               ON CONFLICT (job_id, feed_id) DO UPDATE SET state = excluded.state""",
+            ((job_id, feed_id, json.dumps(state)) for feed_id, state in updates.items()),
+        )
+
+    def advance_drained_feed_states(
+        self, job_id: str, updates: dict[str, dict], receipt_origins: tuple[str, ...],
+    ) -> set[str]:
+        if not updates:
+            return set()
+        marks = ",".join("?" for _ in receipt_origins)
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            blocked = {
+                row[0] for row in connection.execute(
+                    f"""SELECT DISTINCT i.feed_id FROM outbox_item i
+                        JOIN outbox_target t ON t.item_id = i.id
+                        WHERE i.job_id = ? AND t.confirmed = 0 AND t.origin IN ({marks})""",
+                    (job_id, *receipt_origins),
                 )
+            } if receipt_origins else set()
+            ready = {feed_id: state for feed_id, state in updates.items() if feed_id not in blocked}
+            self._write_feed_states(connection, job_id, ready)
+            return set(ready)
 
     def feed_states(self, job_id: str) -> dict[str, dict]:
         with self._connect() as connection:
