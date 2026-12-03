@@ -34,7 +34,7 @@ class FeedFetcher:
     def __init__(self, config: RSSConfig, storage: FeedStorage) -> None:
         self._config = config
         self._storage = storage
-        self._twitter_fetcher = TwitterTimelineFetcher()
+        self._twitter_fetcher = TwitterTimelineFetcher(storage=storage)
         self._twitter_media_cache_dir = storage.plugin_cache_dir() / "twitter_media"
         self._relaxed_tls_warned_feed_ids: set[str] = set()
 

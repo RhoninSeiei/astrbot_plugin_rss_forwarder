@@ -93,7 +93,7 @@ RSS 源可按需设置 `send_images`、`send_videos` 与 `max_new_items`。其�
 
 同样在 `feeds[]` 中新增一项，类型选择 `Twitter/Nitter 源`。最少需要填写 `id` 与 `username`；运行环境无法访问默认 Nitter 服务时，再填写 `nitter_url` 或 `proxy_url`。
 
-可在 `nitter_fallback_urls` 中逐项填写备用实例的完整地址。主实例连接失败、受到限流或返回验证码页面时，插件会短暂重试并依次尝试备用实例；推文游标仅在成功抓取后更新。备用实例需能实际返回目标账号的时间线和推文详情，HTTP 200 本身不足以判定可用。
+可在 `nitter_fallback_urls` 中逐项填写备用实例的完整地址。实例返回 HTTP 429 时，时间线和详情请求按实例共享退避，重载后仍遵守 `Retry-After`；响应没有有效等待时间时，从 30 分钟开始逐步延长。退避期间不请求该实例，仍可使用既有配置中的其他实例，不会更新未成功读取的推文游标。备用实例需能实际返回目标账号的时间线和推文详情，HTTP 200 本身不足以判定可用。
 
 ![RSS/Twitter 源配置面板示意](./docs/assets/rss-forwarder-panel-feeds.svg)
 

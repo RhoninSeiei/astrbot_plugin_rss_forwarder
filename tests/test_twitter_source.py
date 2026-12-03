@@ -1,10 +1,16 @@
+import asyncio
 import inspect
 import sys
+import tempfile
 import types
 import unittest
+from email.utils import formatdate
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 from unittest import mock
+from urllib.error import HTTPError
+
+import httpx
 
 
 astrbot_module = types.ModuleType("astrbot")
@@ -37,6 +43,16 @@ def _load_module(module_name: str):
 source_http_module = _load_module("source_http")
 twitter_module = _load_module("twitter_source")
 TwitterTimelineFetcher = twitter_module.TwitterTimelineFetcher
+FeedStorage = _load_module("storage").FeedStorage
+
+
+def _nitter_feed(username, **overrides):
+    values = dict(
+        id=f"tw-{username}", username=username, nitter_url="https://nitter.example.com",
+        proxy_url="socks5://127.0.0.1:1080", timeout=10,
+        send_images=False, send_videos=False, max_new_items=1,
+    )
+    return types.SimpleNamespace(**(values | overrides))
 
 
 class _FakeCacheTarget:
@@ -69,6 +85,132 @@ class _FakeCacheDir:
 
 
 class TwitterTimelineFetcherTests(unittest.IsolatedAsyncioTestCase):
+    async def test_rate_limit_is_shared_and_survives_reload_until_retry_after(self):
+        calls = []
+        start = 1_800_000_000
+        now = start
+        rate_limited = True
+
+        def transport(**kwargs):
+            url = kwargs["url"]
+            calls.append(url)
+            if rate_limited:
+                request = httpx.Request("GET", url)
+                response = httpx.Response(
+                    429, request=request, headers={"Retry-After": formatdate(start + 3600, usegmt=True)},
+                )
+                response.raise_for_status()
+            if url.endswith("/alice"):
+                body = b'<div class="timeline"><a href="/alice/status/200"></a></div>'
+            else:
+                body = b'<div class="main-tweet"><div class="tweet-content">new</div></div>'
+            return source_http_module.SourceHttpResponse(body, 200, {}, url)
+
+        alice, bob = _nitter_feed("alice"), _nitter_feed("bob")
+        state = {"since_id": "100"}
+        with tempfile.TemporaryDirectory() as path, mock.patch.object(
+            twitter_module, "request_source", side_effect=transport,
+        ):
+            fetcher = TwitterTimelineFetcher(storage=FeedStorage(storage_dir=path))
+            with mock.patch(f"{PACKAGE_NAME}.nitter_requests.time", side_effect=lambda: now):
+                results = await asyncio.gather(fetcher.fetch(alice, state), fetcher.fetch(bob, state))
+                self.assertEqual(results, [None, None])
+                self.assertEqual(calls, ["https://nitter.example.com/alice"])
+                self.assertEqual(state, {"since_id": "100"})
+
+                now += 1800
+                fetcher = TwitterTimelineFetcher(storage=FeedStorage(storage_dir=path))
+                self.assertIsNone(await fetcher.fetch(bob, state))
+                self.assertEqual(len(calls), 1)
+
+                now += 1800
+                rate_limited = False
+                fetched = await fetcher.fetch(alice, state)
+                self.assertEqual([item["tweet_id"] for item in fetched.items], ["200"])
+                self.assertEqual(fetched.since_id, "200")
+                fetched = await fetcher.fetch(alice, {"since_id": fetched.since_id})
+                self.assertEqual(fetched.items, [])
+                self.assertEqual(len(calls), 3)
+
+    async def test_detail_rate_limit_skips_same_instance_without_losing_partial_result(self):
+        alice = _nitter_feed("alice", max_new_items=0)
+        calls = []
+
+        def transport(url, *_args):
+            calls.append(url)
+            if url.endswith("/alice"):
+                return ('<div class="timeline">'
+                        '<div class="timeline-item"><a href="/alice/status/300"></a></div>'
+                        '<div class="timeline-item"><a href="/alice/status/200"></a></div></div>')
+            if url.endswith("/status/200"):
+                return '<div class="main-tweet"><div class="tweet-content">first</div></div>'
+            raise HTTPError(url, 429, "rate limited", {"retry-after": "7800"}, None)
+
+        fetcher = TwitterTimelineFetcher()
+        with mock.patch.object(fetcher, "_open_text", side_effect=transport):
+            result = await fetcher.fetch(alice, {"since_id": "100"})
+            self.assertEqual([item["tweet_id"] for item in result.items], ["200"])
+            self.assertEqual(result.since_id, "200")
+            self.assertIsNone(await fetcher.fetch(_nitter_feed("bob"), {"since_id": "100"}))
+            self.assertEqual(len(calls), 3)
+
+    async def test_missing_and_invalid_retry_after_back_off_without_affecting_configured_backup(self):
+        now = 1_800_000_000
+        calls = []
+        backup = "https://backup.example.com"
+        feed = _nitter_feed("alice", nitter_fallback_urls=[backup])
+
+        def transport(url, *_args):
+            calls.append(url)
+            if url.startswith(backup):
+                return '<div class="timeline"></div>'
+            headers = {"Retry-After": "invalid"} if len(calls) > 2 else {}
+            raise HTTPError(url, 429, "rate limited", headers, None)
+
+        fetcher = TwitterTimelineFetcher()
+        with mock.patch.object(fetcher, "_open_text", side_effect=transport), mock.patch(
+            f"{PACKAGE_NAME}.nitter_requests.time", side_effect=lambda: now,
+        ):
+            result = await fetcher.fetch(feed, {"since_id": "100"})
+            self.assertEqual(result.since_id, "100")
+            now += 1799
+            self.assertIsNone(await fetcher.fetch(_nitter_feed("bob"), {"since_id": "100"}))
+            self.assertEqual(len(calls), 2)
+            now += 1
+            self.assertIsNone(await fetcher.fetch(_nitter_feed("bob"), {"since_id": "100"}))
+            self.assertEqual(len(calls), 3)
+            now += 3599
+            self.assertIsNone(await fetcher.fetch(_nitter_feed("bob"), {"since_id": "100"}))
+            self.assertEqual(len(calls), 3)
+            now += 1
+            self.assertIsNone(await fetcher.fetch(_nitter_feed("bob"), {"since_id": "100"}))
+            self.assertEqual(len(calls), 4)
+
+    async def test_reload_during_fetch_drains_and_persists_rate_limit(self):
+        started = asyncio.Event()
+        complete = asyncio.Event()
+        calls = []
+
+        async def worker(load):
+            calls.append(load)
+            started.set()
+            await complete.wait()
+            raise HTTPError("https://nitter.example.com/alice", 429, "limited", {}, None)
+
+        with tempfile.TemporaryDirectory() as path, mock.patch(
+            f"{PACKAGE_NAME}.nitter_requests.asyncio.to_thread", side_effect=worker,
+        ):
+            fetcher = TwitterTimelineFetcher(storage=FeedStorage(storage_dir=path))
+            task = asyncio.create_task(fetcher.fetch(_nitter_feed("alice"), {"since_id": "100"}))
+            await asyncio.wait_for(started.wait(), timeout=2)
+            task.cancel()
+            complete.set()
+            with self.assertRaises(asyncio.CancelledError):
+                await asyncio.wait_for(task, timeout=2)
+            fresh = TwitterTimelineFetcher(storage=FeedStorage(storage_dir=path))
+            self.assertIsNone(await fresh.fetch(_nitter_feed("alice"), {"since_id": "100"}))
+            self.assertEqual(len(calls), 1)
+
     async def test_timeline_eof_uses_backup_and_preserves_cursor(self):
         class Feed:
             id = "tw-backup"
@@ -332,12 +474,8 @@ class TwitterTimelineFetcherTests(unittest.IsolatedAsyncioTestCase):
                 """
             raise RuntimeError("temporary failure")
 
-        original_open_text = TwitterTimelineFetcher._open_text
-        TwitterTimelineFetcher._open_text = staticmethod(fake_open_text)
-        try:
+        with mock.patch.object(TwitterTimelineFetcher, "_open_text", staticmethod(fake_open_text)):
             result = await fetcher.fetch(Feed(), {"since_id": "100"})
-        finally:
-            TwitterTimelineFetcher._open_text = original_open_text
 
         self.assertIsNotNone(result)
         self.assertEqual(result.since_id, "200")
@@ -374,12 +512,8 @@ class TwitterTimelineFetcherTests(unittest.IsolatedAsyncioTestCase):
             </div>
             """
 
-        original_open_text = TwitterTimelineFetcher._open_text
-        TwitterTimelineFetcher._open_text = staticmethod(fake_open_text)
-        try:
+        with mock.patch.object(TwitterTimelineFetcher, "_open_text", staticmethod(fake_open_text)):
             result = await fetcher.fetch(Feed(), {"since_id": "50"})
-        finally:
-            TwitterTimelineFetcher._open_text = original_open_text
 
         self.assertIsNotNone(result)
         self.assertEqual(result.since_id, "300")

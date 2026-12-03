@@ -5,6 +5,7 @@ import hashlib
 import mimetypes
 import time
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from html import unescape
 from pathlib import Path
@@ -13,12 +14,14 @@ from urllib.parse import unquote, urljoin, urlparse, urlsplit
 
 from astrbot.api import logger
 
+from .nitter_requests import NitterRateLimited, NitterRequests
 from .source_http import (
     NITTER_REQUEST_HEADERS,
     build_nitter_timeline_request,
     get_response_header,
     request_source,
 )
+from .storage import FeedStorage
 
 
 @dataclass(slots=True)
@@ -44,8 +47,11 @@ class TwitterTimelineFetcher:
     _SRC_RE = re.compile(r"src=[\"']([^\"']+)[\"']", re.IGNORECASE)
     _DATA_URL_RE = re.compile(r"data-url=[\"']([^\"']+)[\"']", re.IGNORECASE)
 
-    def __init__(self, default_nitter_url: str = "https://nitter.net") -> None:
+    def __init__(
+        self, default_nitter_url: str = "https://nitter.net", *, storage: FeedStorage | None = None,
+    ) -> None:
         self._default_nitter_url = default_nitter_url.rstrip("/")
+        self._requests = NitterRequests(storage)
 
     async def fetch(
         self,
@@ -74,19 +80,20 @@ class TwitterTimelineFetcher:
             candidate_timeline_url = f"{candidate_url}/{username}"
             for attempt in range(2):
                 try:
-                    timeline_html = await asyncio.to_thread(
-                        self._open_text,
+                    timeline_html = await self._fetch_text(
                         candidate_timeline_url,
                         proxy_url,
                         timeout,
                         verify_ssl,
                         timeline_headers,
+                        valid=lambda html: self._has_class(html, "timeline")
+                        or bool(self._extract_timeline_ids(html, username)),
+                        invalid_message="Nitter returned an invalid timeline page",
                     )
-                    candidate_ids = self._extract_timeline_ids(timeline_html, username)
-                    if not candidate_ids and not self._has_class(timeline_html, "timeline"):
-                        raise ValueError("Nitter returned an invalid timeline page")
-                    timeline_ids = candidate_ids
+                    timeline_ids = self._extract_timeline_ids(timeline_html, username)
                     base_url = candidate_url
+                    break
+                except NitterRateLimited:
                     break
                 except Exception as exc:
                     if attempt == 0 and self._should_retry_timeline(exc):
@@ -122,16 +129,15 @@ class TwitterTimelineFetcher:
             ]
             for detail_base in detail_bases:
                 try:
-                    detail_html = await asyncio.to_thread(
-                        self._open_text,
+                    detail_html = await self._fetch_text(
                         f"{detail_base}/{username}/status/{tweet_id}",
                         proxy_url,
                         timeout,
                         verify_ssl,
                         NITTER_REQUEST_HEADERS,
+                        valid=lambda html: self._has_class(html, "main-tweet"),
+                        invalid_message="Nitter returned an invalid tweet page",
                     )
-                    if not self._has_class(detail_html, "main-tweet"):
-                        raise ValueError("Nitter returned an invalid tweet page")
                     item = self._parse_tweet_detail(
                         feed, detail_base, username, tweet_id, detail_html
                     )
@@ -147,6 +153,8 @@ class TwitterTimelineFetcher:
                     items.append(item)
                     advanced_since_id = tweet_id
                     break
+                except NitterRateLimited:
+                    continue
                 except Exception as exc:
                     logger.warning(
                         "fetch twitter feed=%s tweet=%s instance=%s failed: %s",
@@ -186,7 +194,27 @@ class TwitterTimelineFetcher:
         status = getattr(getattr(exc, "response", None), "status_code", None)
         if status is None:
             status = getattr(exc, "code", None)
-        return status in {429, 500, 502, 503, 504} if status else not isinstance(exc, ValueError)
+        return status in {500, 502, 503, 504} if status else not isinstance(exc, ValueError)
+
+    async def _fetch_text(
+        self,
+        url: str,
+        proxy_url: str,
+        timeout: int,
+        verify_ssl: bool,
+        headers: dict[str, str],
+        *,
+        valid: Callable[[str], bool],
+        invalid_message: str,
+    ) -> str:
+        def load() -> str:
+            body = self._open_text(url, proxy_url, timeout, verify_ssl, headers)
+            if not valid(body):
+                raise ValueError(invalid_message)
+            return body
+
+        options = (proxy_url, timeout, verify_ssl, tuple(sorted(headers.items())))
+        return await self._requests.fetch(url, options, load)
 
     @staticmethod
     def _open_text(

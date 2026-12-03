@@ -472,7 +472,7 @@ class ConfigTranslationTests(unittest.TestCase):
         runtime_version = register_call.args[3].value
 
         self.assertEqual(metadata_version, runtime_version)
-        self.assertEqual(metadata_version, "0.10.0")
+        self.assertEqual(metadata_version, "0.10.1")
 
     def test_readmes_document_source_diagnostics_entry_labels(self):
         expected_titles = {
