@@ -441,6 +441,8 @@ AstrBot v4.24.1 已支持 Plugin Pages。在该版本中，入口可能显示页
 
 ## 开发参考
 
+默认开发分支为 `main`。发布新版本时，同步更新 `metadata.yaml` 的版本和 `main.py` 的注册版本，并在 `CHANGELOG.md` 添加对应的 `## vX.Y.Z` 段落。提交到 `main` 且 CI 通过后，GitHub Actions 发布同名标签、Release、安装 ZIP 和 SHA-256 校验文件。未变更版本的提交不会重复发布。
+
 - Getting Started: https://docs.astrbot.app/dev/star/plugin-new.html
 - Guides:
   - simple / listen-message-event / send-message / plugin-config
