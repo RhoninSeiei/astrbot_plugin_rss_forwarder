@@ -183,6 +183,25 @@ class SchedulerSubscriptionBootstrapTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.delivered, [])
         self.assertTrue(await self.storage.is_subscription_initialized("job", "qq:group:1", "other"))
 
+    async def test_rdf_baseline_archives_history_without_replaying_it(self):
+        await self.establish_old()
+        self.raw["feeds"].append({"id": "rdf", "url": "https://example.test/news.rdf"})
+        self.raw["jobs"][0]["feed_ids"].append("rdf")
+        def rdf(ids):
+            return ('<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" '
+                    'xmlns="http://purl.org/rss/1.0/"><channel><title>RDF</title></channel>'
+                    + "".join(f'<item rdf:about="https://example.test/{name}"><title>{name}</title></item>'
+                              for name in ids) + "</rdf:RDF>").encode()
+        self.feed_bodies["rdf"] = rdf(["prior"])
+        await self.run_job(self.scheduler())
+        self.assertFalse(self.delivered)
+        history = await self.storage.list_digest_items(["rdf"], window_start_ts=0,
+                                                       window_end_ts=2**40, limit=10)
+        self.assertEqual([item["title"] for item in history], ["prior"])
+        self.feed_bodies["rdf"] = rdf(["fresh", "prior"])
+        await self.run_job(self.scheduler())
+        self.assertEqual([item["title"] for item in self.delivered], ["fresh"])
+
     async def test_new_feed_history_cannot_consume_another_feeds_unseen_guid(self):
         await self.establish_old()
         self.raw["feeds"].append({"id": "other", "url": "https://other.example/rss"})
@@ -415,7 +434,7 @@ class SchedulerFeedSuccessTests(unittest.IsolatedAsyncioTestCase):
             archive_digest_items=mock.AsyncMock(),
         )
         parser = sys.modules[f"{PACKAGE_NAME}.parser"].FeedParser()
-        parser._parse_xml = mock.Mock(wraps=parser._parse_xml)
+        parser._parse_document = mock.Mock(wraps=parser._parse_document)
         scheduler = RSSScheduler(
             config=types.SimpleNamespace(jobs=[], targets=[], dedup_ttl_seconds=123),
             fetcher=types.SimpleNamespace(
@@ -497,7 +516,7 @@ class SchedulerFeedSuccessTests(unittest.IsolatedAsyncioTestCase):
         self._assert_success(
             scheduler.storage, "ok", etag="old-etag", last_modified="old-modified",
         )
-        scheduler._parser._parse_xml.assert_not_called()
+        scheduler._parser._parse_document.assert_not_called()
         scheduler._dispatcher.dispatch.assert_not_awaited()
         scheduler.storage.archive_digest_items.assert_awaited_once_with([])
 
@@ -524,7 +543,7 @@ class SchedulerFeedSuccessTests(unittest.IsolatedAsyncioTestCase):
                 await scheduler._collect_digest_feed_once("ok")
                 self._assert_success(scheduler.storage, "ok")
                 if raw.get("status") == 304:
-                    scheduler._parser._parse_xml.assert_not_called()
+                    scheduler._parser._parse_document.assert_not_called()
                     self._assert_success(
                         scheduler.storage, "ok", etag="old-etag", last_modified="old-modified",
                     )

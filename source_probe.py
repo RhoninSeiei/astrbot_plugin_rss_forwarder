@@ -11,9 +11,9 @@ from html.parser import HTMLParser
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
-from xml.etree import ElementTree
 
 from .config import FeedConfig
+from .feed_document import FeedFormatError, load_feed_document, sniff_xml_format
 from .source_http import (
     SourceHttpResponse,
     build_nitter_timeline_request,
@@ -24,10 +24,6 @@ from .source_http import (
 
 class InvalidFeedError(ValueError):
     """Raised when a successful response is not a recognized source format."""
-
-
-_ATOM_NAMESPACE = "http://www.w3.org/2005/Atom"
-_RDF_NAMESPACE = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
 
 
 class _NitterContentParser(HTMLParser):
@@ -279,6 +275,7 @@ class SourceProbeService:
     ) -> ProbeReport:
         proxy_url = str(getattr(feed, "proxy_url", "") or "").strip()
         username = str(getattr(feed, "username", "") or "")
+        feed_format = getattr(feed, "feed_format", "auto")
         proxy_password = urlparse(proxy_url).password or ""
         secrets = (str(getattr(feed, "key", "") or ""), proxy_password)
         source_url, headers = self._build_request(feed)
@@ -299,6 +296,7 @@ class SourceProbeService:
                 True,
                 username,
                 secrets,
+                feed_format,
             )
             attempts.append(attempt)
             strict_results[mode] = attempt
@@ -319,6 +317,7 @@ class SourceProbeService:
                             False,
                             username,
                             secrets,
+                            feed_format,
                         )
                     )
 
@@ -349,6 +348,7 @@ class SourceProbeService:
         verify_ssl: bool,
         username: str,
         secrets: tuple[str, str],
+        feed_format: str,
     ) -> ProbeAttempt:
         started = self._clock()
         try:
@@ -386,18 +386,21 @@ class SourceProbeService:
                     error_type=error_type,
                     error_message=error_message,
                 )
-            feed_kind = self._recognize_content(
-                response.body,
-                username=username,
-            )
-            is_feed = feed_kind != "unknown"
-            error_type = ""
-            error_message = ""
-            if not is_feed:
-                error_type, error_message, _status = classify_probe_error(
-                    InvalidFeedError("响应内容无法识别为订阅源"),
-                    secrets=secrets,
-                )
+            try:
+                if username:
+                    feed_kind = self._recognize_nitter(response.body, username)
+                    if feed_kind == "unknown":
+                        raise FeedFormatError("invalid_feed", "响应未包含有效的 Nitter 时间线")
+                elif response.truncated:
+                    raise FeedFormatError(
+                        "truncated_feed", "响应超过诊断读取上限，无法验证完整订阅文档",
+                        sniff_xml_format(response.body),
+                    )
+                else:
+                    feed_kind = load_feed_document(response.body, feed_format).kind
+                is_feed, error_type, error_message = True, "", ""
+            except FeedFormatError as exc:
+                feed_kind, is_feed, error_type, error_message = exc.detected, False, exc.code, str(exc)
             return ProbeAttempt(
                 mode=mode,
                 ok=is_feed,
@@ -429,46 +432,10 @@ class SourceProbeService:
             )
 
     @staticmethod
-    def _recognize_content(body: bytes, *, username: str = "") -> str:
-        text = body.decode("utf-8-sig", errors="ignore").lstrip()
-        text = re.sub(
-            r"^<\?xml\s+[^?]*\?>\s*",
-            "",
-            text,
-            count=1,
-            flags=re.IGNORECASE,
-        )
-        root = None
-        xml_parser = ElementTree.XMLPullParser(events=("start",))
-        try:
-            for offset in range(0, len(text), 256):
-                xml_parser.feed(text[offset : offset + 256])
-                flush = getattr(xml_parser, "flush", None)
-                if callable(flush):
-                    flush()
-                for _event, element in xml_parser.read_events():
-                    root = element
-                    break
-                if root is not None:
-                    break
-        except ElementTree.ParseError:
-            root = None
-        if root is not None and isinstance(root.tag, str):
-            if root.tag.startswith("{") and "}" in root.tag:
-                namespace, local_name = root.tag[1:].split("}", 1)
-            else:
-                namespace, local_name = "", root.tag
-            local_name = local_name.lower()
-            if local_name == "rss" and not namespace:
-                return "rss"
-            if local_name == "feed" and namespace == _ATOM_NAMESPACE:
-                return "atom"
-            if local_name == "rdf" and namespace == _RDF_NAMESPACE:
-                return "rdf"
-
+    def _recognize_nitter(body: bytes, username: str) -> str:
         nitter_parser = _NitterContentParser(username)
         try:
-            nitter_parser.feed(text)
+            nitter_parser.feed(body.decode("utf-8-sig", errors="ignore"))
             nitter_parser.close()
         except Exception:
             return "unknown"
@@ -504,15 +471,17 @@ class SourceProbeService:
             }
 
         invalid_attempt = next(
-            (attempt for attempt in attempts if attempt.error_type == "invalid_feed"),
+            (attempt for attempt in attempts if attempt.error_type in {
+                "invalid_feed", "unsupported_format", "format_mismatch", "truncated_feed",
+            }),
             None,
         )
         if invalid_attempt is not None:
             return {
-                "code": "invalid_feed",
+                "code": invalid_attempt.error_type,
                 "verify_ssl": None,
                 "use_proxy": None,
-                "message": "来源可访问，但响应内容无法识别为 RSS、Atom、RDF 或 Nitter。",
+                "message": invalid_attempt.error_message,
             }
 
         priorities = {

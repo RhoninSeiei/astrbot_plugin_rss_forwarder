@@ -7,6 +7,24 @@ from subscription_discovery import discover_feed, validate_public_url, feed_meta
 
 
 class DiscoveryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_discover_json_feed_from_html_alternate(self):
+        async def fetch(url):
+            if url.endswith("/feed.json"):
+                return url, b'{"version":"https://jsonfeed.org/version/1","title":"News","items":[]}'
+            return url, b'<link rel="alternate" type="application/feed+json; charset=utf-8" href="/feed.json">'
+        result = await discover_feed("https://example.com/", fetch=fetch)
+        self.assertEqual((result["detected_format"], result["title"]), ("json_feed", "News"))
+
+    async def test_unsupported_response_and_manual_mismatch_are_explicit(self):
+        async def unsupported(url):
+            return url, b'{"version":"https://example.com/other-format","items":[]}'
+        async def atom(url):
+            return url, b'<feed xmlns="http://www.w3.org/2005/Atom"><title>Example</title></feed>'
+        with self.assertRaisesRegex(ValueError, "JSON Feed 1.0 或 1.1"):
+            await discover_feed("https://example.com/", fetch=unsupported)
+        with self.assertRaisesRegex(ValueError, "实际检测到 atom"):
+            await discover_feed("https://example.com/", fetch=atom, feed_format="rss")
+
     async def test_html_discovers_relative_atom_feed(self):
         async def fetch(url):
             if url.endswith('/feed'):

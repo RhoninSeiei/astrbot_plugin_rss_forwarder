@@ -2,6 +2,7 @@ import asyncio
 
 from astrbot.api.web import error_response, json_response, request
 
+from .feed_document import FeedFormatError
 from .subscription_discovery import discover_feed
 from .subscription_management import safe_validation_error
 
@@ -49,21 +50,26 @@ class SubscriptionApi:
 
     async def discover(self):
         try:
-            body = await self._body({"url"})
-            result = await asyncio.wait_for(discover_feed(body.get("url", ""), proxy_url=self.proxy_url), 45)
+            body = await self._body({"url", "feed_format"})
+            result = await asyncio.wait_for(discover_feed(body.get("url", ""), proxy_url=self.proxy_url,
+                                                         **{k: body[k] for k in ("feed_format",) if k in body}), 45)
             return json_response(result)
         except PermissionError as exc:
             return error_response(str(exc), status_code=403)
+        except FeedFormatError as exc:
+            return error_response(str(exc), status_code=400)
         except Exception:
             return error_response("无法识别订阅源，请检查地址和网络设置", status_code=400)
 
     async def create(self):
         try:
-            body = await self._body({"url", "target_ids", "interval_seconds", "cron", "title", "expected_revision"})
+            body = await self._body({"url", "target_ids", "interval_seconds", "cron", "title", "expected_revision",
+                                     "feed_format"})
             self._require_revision(body)
             if not isinstance(body.get("target_ids"), list) or not body["target_ids"]:
                 raise ValueError("请至少选择一个已配置的推送目标")
-            result = await asyncio.wait_for(discover_feed(body.get("url", ""), proxy_url=self.proxy_url), 45)
+            result = await asyncio.wait_for(discover_feed(body.get("url", ""), proxy_url=self.proxy_url,
+                                                         **{k: body[k] for k in ("feed_format",) if k in body}), 45)
             body["url"] = result["url"]
             if not body.get("title"):
                 body["title"] = result["title"]

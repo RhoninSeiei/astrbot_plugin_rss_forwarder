@@ -22,14 +22,14 @@ from .twitter_source import TwitterTimelineFetcher
 @dataclass(slots=True)
 class FetchedFeed:
     feed_id: str
-    body: str
+    body: str | bytes
     etag: str
     last_modified: str
     status: int
 
 
 class FeedFetcher:
-    """抓取层：负责从远端源拉取原始 XML 数据。"""
+    """抓取层：负责从远端源拉取订阅文档。"""
 
     def __init__(self, config: RSSConfig, storage: FeedStorage) -> None:
         self._config = config
@@ -72,6 +72,7 @@ class FeedFetcher:
                     "etag": fetched.etag,
                     "last_modified": fetched.last_modified,
                     "status": fetched.status,
+                    "feed_format": getattr(feed, "feed_format", "auto"),
                     "max_new_items": int(getattr(feed, "max_new_items", 0) or 0),
                     "send_images": bool(getattr(feed, "send_images", True)),
                     "send_videos": bool(getattr(feed, "send_videos", True)),
@@ -116,7 +117,7 @@ class FeedFetcher:
                 raise HTTPError(url, status, f"HTTP status {status}", response.headers, None)
             return FetchedFeed(
                 feed_id=feed.id,
-                body=response.body.decode("utf-8", errors="ignore"),
+                body=response.body,
                 etag=get_response_header(response.headers, "ETag").strip(),
                 last_modified=str(
                     get_response_header(response.headers, "Last-Modified")

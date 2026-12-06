@@ -259,7 +259,8 @@ class SourceProbePageContractTests(unittest.TestCase):
 
     def test_unknown_result_copy_is_translated(self):
         script = _read(SCRIPT_PATH)
-        self.assertIn('attempt.feed_kind || t("values.unknown")', script)
+        self.assertIn('attempt.feed_kind && attempt.feed_kind !== "unknown"', script)
+        self.assertIn('attempt.is_feed ? t("values.recognized") : t("values.unrecognized")', script)
         self.assertNotIn('attempt.feed_kind || "unknown"', script)
 
     def test_request_status_preserves_localized_completion_state(self):

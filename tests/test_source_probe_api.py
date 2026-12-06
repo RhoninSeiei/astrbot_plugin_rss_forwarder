@@ -190,6 +190,7 @@ class SourceProbeApiListTests(unittest.IsolatedAsyncioTestCase):
                     "proxy_configured": True,
                     "timeout": 10,
                     "verify_ssl": False,
+                    "feed_format": "auto",
                 },
                 {
                     "id": "twitter-1",

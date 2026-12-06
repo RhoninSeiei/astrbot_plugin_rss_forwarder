@@ -63,6 +63,9 @@ const FALLBACKS = {
   "errors.types.proxy": "来源代理",
   "errors.types.http_status": "HTTP 状态",
   "errors.types.invalid_feed": "内容格式",
+  "errors.types.unsupported_format": "不支持的格式",
+  "errors.types.format_mismatch": "与手动指定格式不符",
+  "errors.types.truncated_feed": "诊断读取不完整",
   "errors.types.unknown": "未知错误",
   "recommendation.none": "完成探测后显示建议。",
   "recommendation.tlsLabel": "TLS 校验",
@@ -351,8 +354,8 @@ function renderResults(report) {
       ),
       resultCell(
         attempt
-          ? attempt.is_feed
-            ? `${t("values.recognized")} · ${attempt.feed_kind || t("values.unknown")}`
+          ? attempt.feed_kind && attempt.feed_kind !== "unknown"
+            ? `${attempt.is_feed ? t("values.recognized") : t("values.unrecognized")} · ${attempt.feed_kind}`
             : t("values.unrecognized")
           : t("results.none"),
         "results.feedRecognition",

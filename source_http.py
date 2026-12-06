@@ -36,7 +36,10 @@ _RSS_REQUEST_HEADERS = {
         "AppleWebKit/537.36 (KHTML, like Gecko) "
         "Chrome/124.0 Safari/537.36"
     ),
-    "Accept": "application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.1",
+    "Accept": (
+        "application/rss+xml, application/atom+xml, application/rdf+xml, "
+        "application/feed+json, application/xml, text/xml;q=0.9, */*;q=0.1"
+    ),
     "Accept-Language": "en-US,en;q=0.9,zh-CN;q=0.7,zh;q=0.6",
 }
 NITTER_REQUEST_HEADERS = {

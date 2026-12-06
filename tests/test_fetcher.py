@@ -144,7 +144,7 @@ class FeedFetcherTests(unittest.TestCase):
             request_args["headers"]["If-Modified-Since"],
             "Tue, 12 May 2026 00:00:00 GMT",
         )
-        self.assertEqual(result.body, "<rss><channel><title>shared</title></channel></rss>")
+        self.assertEqual(result.body, b"<rss><channel><title>shared</title></channel></rss>")
         self.assertEqual(result.etag, "etag-shared")
         self.assertEqual(result.last_modified, "Wed, 13 May 2026 00:00:00 GMT")
         self.assertEqual(result.status, 206)

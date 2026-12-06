@@ -403,7 +403,7 @@ class RSSCommands:
             "direct_relaxed",
             "proxy_relaxed",
         }
-        feed_kinds = {"rss", "atom", "rdf", "nitter"}
+        feed_kinds = {"rss", "atom", "rdf", "json_feed", "nitter"}
         error_types = {
             "tls_certificate",
             "proxy",
@@ -412,9 +412,14 @@ class RSSCommands:
             "timeout",
             "http_status",
             "invalid_feed",
+            "unsupported_format",
+            "format_mismatch",
+            "truncated_feed",
             "unknown",
         }
-        recommendation_codes = mode_names | {"invalid_feed", "unreachable"}
+        recommendation_codes = mode_names | {
+            "invalid_feed", "unsupported_format", "format_mismatch", "truncated_feed", "unreachable",
+        }
 
         lines = ["来源探测结果："]
         attempts = report.get("attempts", [])
@@ -438,7 +443,9 @@ class RSSCommands:
                 http_status_text = str(http_status)
             feed_kind = str(raw_attempt.get("feed_kind", ""))
             is_feed = raw_attempt.get("is_feed") is True and feed_kind in feed_kinds
-            content_text = f"已识别({feed_kind})" if is_feed else "未识别"
+            content_text = f"已识别({feed_kind})" if is_feed else (
+                f"检测到({feed_kind})" if feed_kind in feed_kinds else "未识别"
+            )
             error_type = str(raw_attempt.get("error_type", ""))
             if ok:
                 error_type = "-"

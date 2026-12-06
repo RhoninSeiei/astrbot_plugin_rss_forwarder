@@ -61,12 +61,13 @@ def _feed(**overrides):
     return FeedConfig(**values)
 
 
-def _response(body=b"<rss version='2.0'></rss>", *, url="https://example.com/feed.xml"):
+def _response(body=b"<rss version='2.0'><channel/></rss>", *, url="https://example.com/feed.xml", truncated=False):
     return SourceHttpResponse(
         body=body,
         status=200,
         headers={"content-type": "application/rss+xml"},
         final_url=url,
+        truncated=truncated,
     )
 
 
@@ -204,20 +205,22 @@ class SourceProbeModeTests(unittest.IsolatedAsyncioTestCase):
 
 
 class SourceProbeContentRecognitionTests(unittest.IsolatedAsyncioTestCase):
-    async def _kind_for(self, body: bytes, *, feed=None):
-        service = SourceProbeService(lambda **_kwargs: _response(body), _Clock())
+    async def _kind_for(self, body: bytes, *, feed=None, truncated=False):
+        service = SourceProbeService(lambda **_kwargs: _response(body, truncated=truncated), _Clock())
         report = await service.probe(feed or _feed())
         return report.attempts[0]
 
     async def test_recognizes_xml_feed_roots_after_bom_whitespace_and_declaration(self):
         cases = {
-            "rss": b"\xef\xbb\xbf  \n<?xml version='1.0'?>\n<RSS version='2.0'></RSS>",
-            "atom": b"\n<?XML version='1.0'?>\n<FeEd xmlns='http://www.w3.org/2005/Atom'></FeEd>",
+            "rss": b"\xef\xbb\xbf<?xml version='1.0'?>\n<rss version='2.0'><channel/></rss>",
+            "atom": b"\n<feed xmlns='http://www.w3.org/2005/Atom'></feed>",
             "rdf": (
-                b"\t<?xml version='1.0'?>\n"
-                b"<rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'>"
+                b"<?xml version='1.0'?>\n"
+                b"<rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#' xmlns='http://purl.org/rss/1.0/'>"
+                b"<channel/>"
                 b"</rdf:RDF>"
             ),
+            "json_feed": b'{"version":"https://jsonfeed.org/version/1","title":"Example","items":[]}',
         }
 
         for expected, body in cases.items():
@@ -266,8 +269,9 @@ class SourceProbeContentRecognitionTests(unittest.IsolatedAsyncioTestCase):
 
         for expected, body in cases.items():
             with self.subTest(expected=expected):
-                attempt = await self._kind_for(body)
-                self.assertTrue(attempt.is_feed)
+                attempt = await self._kind_for(body, truncated=True)
+                self.assertFalse(attempt.ok)
+                self.assertEqual(attempt.error_type, "truncated_feed")
                 self.assertEqual(attempt.feed_kind, expected)
 
     async def test_rejects_rss_with_nonempty_namespace(self):
@@ -277,6 +281,16 @@ class SourceProbeContentRecognitionTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertFalse(attempt.is_feed)
         self.assertEqual(attempt.feed_kind, "unknown")
+
+    async def test_manual_format_mismatch_reports_actual_format(self):
+        attempt = await self._kind_for(b"<rss><channel/></rss>", feed=_feed(feed_format="atom"))
+        self.assertFalse(attempt.ok)
+        self.assertEqual((attempt.error_type, attempt.feed_kind), ("format_mismatch", "rss"))
+
+    async def test_non_feed_rdf_is_rejected(self):
+        attempt = await self._kind_for(b'<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"/>')
+        self.assertFalse(attempt.ok)
+        self.assertEqual(attempt.error_type, "unsupported_format")
 
     async def test_recognizes_nitter_timeline_with_tweet_content(self):
         body = b"<html><div class='timeline-item'><div class='tweet-content'>post</div></div></html>"

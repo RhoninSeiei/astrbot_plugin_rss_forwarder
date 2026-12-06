@@ -17,6 +17,57 @@ from parser import FeedParser
 
 
 class FeedParserTests(unittest.TestCase):
+    def test_rdf_uses_namespaced_items_dates_and_about(self):
+        xml = b"""<?xml version="1.0" encoding="UTF-8"?>
+        <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+                 xmlns="http://purl.org/rss/1.0/" xmlns:dc="http://purl.org/dc/elements/1.1/">
+            <channel rdf:about="https://example.com/feed"><title>PC Watch</title></channel>
+            <item rdf:about="https://example.com/a">
+                <title>New PC</title><link>https://example.com/a</link>
+                <description><![CDATA[<img src="https://example.com/a.jpg">]]></description>
+                <dc:date>2026-12-06T09:00:00+09:00</dc:date>
+            </item>
+        </rdf:RDF>"""
+        [row] = FeedParser().parse([{"feed_id": "rdf", "body": xml, "feed_format": "auto"}])
+        self.assertEqual(row["guid"], "https://example.com/a")
+        self.assertEqual(row["image_url"], "https://example.com/a.jpg")
+        self.assertEqual(row["feed_title"], "PC Watch")
+        self.assertEqual(row["published_at"], "2026-12-06T00:00:00+00:00")
+
+    def test_json_feed_falls_back_to_content_for_title_and_keeps_media(self):
+        body = b"""{"version":"https://jsonfeed.org/version/1.1","title":"Updates","items":[
+            {"id":"1","url":"https://example.com/1","content_text":"New release",
+            "date_published":"2026-12-06T00:00:00Z","image":"https://example.com/cover.jpg",
+            "attachments":[{"url":"https://example.com/clip.mp4","mime_type":"video/mp4"}]}]}"""
+        [row] = FeedParser().parse([{"feed_id": "json", "body": body}])
+        self.assertEqual((row["guid"], row["title"]), ("1", "New release"))
+        self.assertEqual(row["image_url"], "https://example.com/cover.jpg")
+        self.assertEqual(row["video_urls"], ["https://example.com/clip.mp4"])
+
+    def test_override_mismatch_marks_only_failed_source(self):
+        failed = set()
+        rss = "<rss version='0.92'><channel><title>RSS</title></channel></rss>"
+        rows = FeedParser().parse(
+            [{"feed_id": "wrong", "body": rss, "feed_format": "atom"},
+             {"feed_id": "valid", "body": rss, "feed_format": "rss"}],
+            failed_feed_ids=failed,
+        )
+        self.assertEqual(rows, [])
+        self.assertEqual(failed, {"wrong"})
+
+    def test_legacy_rss_uses_declared_encoding_and_never_expands_dtd_entities(self):
+        rss = '<?xml version="1.0" encoding="UTF-16"?><rss version="0.91"><channel><item><title>日本語</title></item></channel></rss>'
+        parsed = FeedParser().parse([{"feed_id": "utf16", "body": rss.encode("utf-16")}])
+        self.assertEqual(parsed[0]["title"], "日本語")
+        legacy_dtd = ('<!DOCTYPE rss SYSTEM "https://example.invalid/rss.dtd">'
+                      '<rss version="0.91"><channel><item><title>Legacy</title></item></channel></rss>')
+        self.assertEqual(len(FeedParser().parse([{"feed_id": "legacy", "body": legacy_dtd}])), 1)
+        entity = '<!DOCTYPE rss [<!ENTITY x "not a title">]><rss><channel><item><title>&x;</title></item></channel></rss>'
+        failed = set()
+        self.assertEqual(FeedParser().parse([{"feed_id": "entity", "body": entity.encode("utf-16")}],
+                                            failed_feed_ids=failed), [])
+        self.assertEqual(failed, {"entity"})
+
     def test_parse_rss_prefers_enclosure_image_url(self):
         xml = """
         <rss version="2.0">

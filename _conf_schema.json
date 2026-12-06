@@ -30,6 +30,13 @@
             "description": "RSS/Atom 源地址",
             "hint": "启用 RSS/Atom 源时必须填写。"
           },
+          "feed_format": {
+            "type": "string",
+            "default": "auto",
+            "options": ["auto", "rss", "atom", "rdf", "json_feed"],
+            "description": "订阅格式",
+            "hint": "默认 auto，按响应正文识别。手动指定时，实际格式不匹配将告警并跳过，不推进游标。"
+          },
           "auth_mode": {
             "type": "string",
             "default": "none",

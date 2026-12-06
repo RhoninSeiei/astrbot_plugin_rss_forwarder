@@ -5,8 +5,10 @@ from astrbot.api import logger
 
 if __package__:
     from .cron_schedule import parse_cron
+    from .feed_document import FEED_FORMATS
 else:
     from cron_schedule import parse_cron
+    from feed_document import FEED_FORMATS
 
 
 class ConfigValidationError(ValueError):
@@ -59,6 +61,7 @@ class FeedConfig:
     enabled: bool = True
     timeout: int = 10
     verify_ssl: bool = True
+    feed_format: str = "auto"
 
 
 @dataclass(slots=True)
@@ -223,6 +226,7 @@ class RSSConfig:
                 url=str(item.get("url", "")).strip(),
                 source_type=str(item.get("source_type", "rss")).strip().lower()
                 or "rss",
+                feed_format=str(item.get("feed_format", "auto")).strip().lower(),
                 username=str(item.get("username", "")).strip().lstrip("@"),
                 nitter_url=str(item.get("nitter_url", "")).strip(),
                 nitter_fallback_urls=[
@@ -543,6 +547,8 @@ class RSSConfig:
                     f"feeds[{feed.id}].source_type 必须是 rss 或 twitter"
                 )
             if feed.source_type == "rss":
+                if feed.feed_format not in FEED_FORMATS:
+                    raise ConfigValidationError(f"feeds[{feed.id}].feed_format 非法")
                 self._validate_url(feed.url, f"feeds[{feed.id}].url")
             else:
                 if not feed.username:

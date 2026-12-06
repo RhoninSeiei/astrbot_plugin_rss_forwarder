@@ -11,6 +11,7 @@ from astrbot.api.star import Context
 from astrbot.api.web import error_response, json_response, request
 
 from .config import FeedConfig, RSSConfig
+from .feed_document import normalize_feed_format
 from .source_probe import SourceProbeService
 
 
@@ -57,6 +58,7 @@ class SourceProbeApi:
                     "proxy_configured": bool(str(feed.proxy_url or "").strip()),
                     "timeout": int(feed.timeout),
                     "verify_ssl": bool(feed.verify_ssl),
+                    **({"feed_format": feed.feed_format} if source_type == "rss" else {}),
                 }
             )
         return json_response(feeds)
@@ -176,7 +178,7 @@ def _draft_feed(raw_draft: Any) -> FeedConfig:
     source_fields = (
         {"username", "nitter_url"}
         if source_type == "twitter"
-        else {"url", "auth_mode", "key"}
+        else {"url", "auth_mode", "key", "feed_format"}
     )
     if set(raw_draft) - common_fields - source_fields:
         raise ValueError("draft contains unsupported fields")
@@ -223,6 +225,7 @@ def _draft_feed(raw_draft: Any) -> FeedConfig:
         id="draft",
         url=url,
         source_type="rss",
+        feed_format=normalize_feed_format(_string_field(raw_draft, "feed_format", "auto")),
         proxy_url=proxy_url,
         auth_mode=auth_mode,
         key=key,

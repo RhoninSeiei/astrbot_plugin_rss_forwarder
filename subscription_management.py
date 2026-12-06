@@ -10,10 +10,11 @@ from urllib.parse import urlsplit, urlunsplit
 
 from .config import ConfigValidationError, RSSConfig
 from .cron_schedule import parse_cron
+from .feed_document import normalize_feed_format
 
 
 _SAFE_FIELDS = {
-    "feeds": ("id", "title", "url", "source_type", "enabled", "timeout", "verify_ssl",
+    "feeds": ("id", "title", "url", "source_type", "enabled", "timeout", "verify_ssl", "feed_format",
               "send_images", "send_videos", "send_link", "max_new_items"),
     "targets": ("id", "platform", "enabled", "label", "name", "unified_msg_origin"),
     "jobs": ("id", "title", "feed_ids", "target_ids", "enabled", "cron", "interval_seconds"),
@@ -185,12 +186,14 @@ class SubscriptionManagementService:
 
     async def apply_subscription(self, *, url: str, target_ids: list[str],
                                  interval_seconds: int = 0, cron: str = "", title: str = "",
+                                 feed_format: str = "auto",
                                  expected_revision: str = "", current_origin: str = "",
                                  current_platform: str = "") -> dict:
         async with self._lock:
             self._check_revision(expected_revision)
             candidate = deepcopy(self._raw_config)
             url = _subscription_url(url)
+            feed_format = normalize_feed_format(feed_format)
             if not isinstance(title, str) or not isinstance(cron, str):
                 raise ConfigValidationError("title and cron must be strings")
             cron = " ".join(cron.split())
@@ -210,12 +213,15 @@ class SubscriptionManagementService:
                 except ValueError:
                     continue
                 if same_url and str(feed.get("id", "")).strip():
+                    if feed_format != "auto" and feed_format != feed.get("feed_format", "auto"):
+                        raise ValueError("该来源已存在且格式设置不同，请在来源配置中修改")
                     feed_id = str(feed["id"]).strip()
                     break
             if not feed_id:
                 feed_id = "feed-" + _hash(url)[:24]
                 self._append(candidate, "feeds", {
                     "__template_key": "rss_feed", "id": feed_id, "source_type": "rss",
+                    "feed_format": feed_format,
                     "url": url, "title": title.strip(), "enabled": True,
                     "proxy_url": str(candidate.get("subscription_proxy_url", "") or ""),
                 })

@@ -5,7 +5,11 @@ import ipaddress
 import socket
 from html.parser import HTMLParser
 from urllib.parse import urljoin, urlsplit, urlunsplit
-from xml.etree import ElementTree
+
+if __package__:
+    from .feed_document import FeedFormatError, load_feed_document, normalize_feed_format
+else:
+    from feed_document import FeedFormatError, load_feed_document, normalize_feed_format
 
 
 _dns_slots = asyncio.Semaphore(2)
@@ -37,7 +41,9 @@ class _FeedLinks(HTMLParser):
     def handle_starttag(self, tag, attrs):
         values = dict(attrs)
         if tag.lower() == "link" and "alternate" in values.get("rel", "").lower().split():
-            if values.get("type", "").lower() in {"application/rss+xml", "application/atom+xml"}:
+            if (values.get("type") or "").partition(";")[0].strip().lower() in {
+                "application/rss+xml", "application/atom+xml", "application/rdf+xml", "application/feed+json",
+            }:
                 if values.get("href"):
                     self.links.append(values["href"])
 
@@ -87,37 +93,41 @@ async def fetch_public(url, proxy_url=""):
     raise ValueError("页面重定向次数过多")
 
 
+def _metadata(body, expected="auto"):
+    document = load_feed_document(body, expected)
+    return {
+        "title": document.title or document.kind,
+        "sample_titles": [title for title in document.sample_titles() if title],
+        "detected_format": document.kind,
+    }
+
+
 def feed_metadata(body):
-    if b"<!DOCTYPE" in body.upper() or b"<!ENTITY" in body.upper():
-        return None
     try:
-        root = ElementTree.fromstring(body)
-    except ElementTree.ParseError:
+        return _metadata(body)
+    except FeedFormatError:
         return None
-    local = root.tag.rsplit("}", 1)[-1].lower()
-    if local not in {"rss", "feed"}:
-        return None
-    if local == "rss" and root.find("channel") is None:
-        return None
-    titles = [node.text.strip() for node in root.iter() if node.tag.rsplit("}", 1)[-1] == "title" and node.text]
-    return {"title": titles[0] if titles else "RSS", "sample_titles": titles[1:4]}
 
 
-async def discover_feed(url, *, proxy_url="", fetch=None):
+async def discover_feed(url, *, proxy_url="", fetch=None, feed_format="auto"):
+    expected = normalize_feed_format(feed_format)
     if _discovery_slots.locked():
         raise ValueError("订阅发现正在处理其他请求，请稍后重试")
     async with _discovery_slots:
-        return await _discover_feed(url, proxy_url=proxy_url, fetch=fetch)
+        return await _discover_feed(url, proxy_url=proxy_url, fetch=fetch, expected=expected)
 
 
-async def _discover_feed(url, *, proxy_url="", fetch=None):
+async def _discover_feed(url, *, proxy_url="", fetch=None, expected="auto"):
     validate_public_url(url)
     async def read(address):
         return await fetch(address) if fetch else await fetch_public(address, proxy_url)
     final_url, body = await read(url)
-    metadata = feed_metadata(body)
-    if metadata:
-        return {"url": final_url, **metadata}
+    try:
+        return {"url": final_url, **_metadata(body, expected)}
+    except FeedFormatError as exc:
+        if exc.code == "format_mismatch":
+            raise
+        format_issue = exc
     parser = _FeedLinks()
     parser.feed(body.decode("utf-8", errors="replace"))
     for link in list(dict.fromkeys(parser.links))[:4]:
@@ -125,9 +135,12 @@ async def _discover_feed(url, *, proxy_url="", fetch=None):
         try:
             validate_public_url(candidate)
             address, data = await read(candidate)
-            metadata = feed_metadata(data)
-            if metadata:
-                return {"url": address, **metadata}
+            return {"url": address, **_metadata(data, expected)}
+        except FeedFormatError as exc:
+            if exc.code != "invalid_feed":
+                format_issue = exc
         except (ValueError, OSError):
             continue
-    raise ValueError("页面没有可验证的 RSS 或 Atom 订阅源，请提供订阅地址")
+    if format_issue.code != "invalid_feed" or format_issue.detected != "unknown":
+        raise format_issue
+    raise FeedFormatError("invalid_feed", "页面没有可验证的 RSS、Atom、RSS 1.0/RDF 或 JSON Feed")

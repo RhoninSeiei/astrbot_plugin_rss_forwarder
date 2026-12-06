@@ -4,7 +4,7 @@ import asyncio
 import inspect
 from copy import copy, deepcopy
 
-from .parser import ET
+from .feed_document import FeedFormatError, load_feed_document
 
 
 class _BootstrapStorage:
@@ -81,15 +81,10 @@ def _validate_raw(raw_items, job):
             if not isinstance(raw.get("items"), list):
                 raise ValueError("bootstrap timeline response is invalid")
             continue
-        # FeedParser logs and skips malformed XML, so distinguish failure from a valid empty feed.
         try:
-            root = ET.fromstring(raw.get("body", ""))
-            tag = root.tag.rsplit("}", 1)[-1]
-            valid = tag == "feed" or (tag == "rss" and root.find("channel") is not None)
-        except Exception:
-            valid = False
-        if not valid:
-            raise ValueError("bootstrap requires a complete RSS or Atom document")
+            load_feed_document(raw.get("body") or "", raw.get("feed_format", "auto"))
+        except FeedFormatError as exc:
+            raise ValueError(f"订阅基线未建立：{exc}") from None
 
 
 async def _prepare_bootstrap(scheduler, old_scheduler):
