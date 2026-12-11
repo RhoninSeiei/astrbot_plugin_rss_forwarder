@@ -87,6 +87,7 @@ class RSSPlugin(Star, RSSCommands):
             self._subscription_api = SubscriptionApi(
                 self.subscriptions,
                 proxy_url=self._committed_raw.get("subscription_proxy_url", ""),
+                proxy_context=self.context,
                 ready=lambda: self._management_ready,
                 job_status=lambda: self.scheduler.job_status(),
             )
@@ -160,6 +161,7 @@ class RSSPlugin(Star, RSSCommands):
             elif action in {"discover", "create"}:
                 result = await asyncio.wait_for(discover_feed(
                     url, proxy_url=self._committed_raw.get("subscription_proxy_url", ""),
+                    proxy_context=self.context,
                 ), timeout=45)
                 if action == "create":
                     if isinstance(interval_minutes, bool) or not isinstance(interval_minutes, (int, float)) or int(interval_minutes) != interval_minutes:

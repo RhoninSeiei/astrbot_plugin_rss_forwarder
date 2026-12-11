@@ -8,9 +8,10 @@ from .subscription_management import safe_validation_error
 
 
 class SubscriptionApi:
-    def __init__(self, service, *, proxy_url="", ready=None, job_status=None):
+    def __init__(self, service, *, proxy_url="", proxy_context=None, ready=None, job_status=None):
         self.service = service
         self.proxy_url = proxy_url
+        self.proxy_context = proxy_context
         self.ready = ready or (lambda: True)
         self.job_status = job_status
 
@@ -51,8 +52,7 @@ class SubscriptionApi:
     async def discover(self):
         try:
             body = await self._body({"url", "feed_format"})
-            result = await asyncio.wait_for(discover_feed(body.get("url", ""), proxy_url=self.proxy_url,
-                                                         **{k: body[k] for k in ("feed_format",) if k in body}), 45)
+            result = await self._discover(body)
             return json_response(result)
         except PermissionError as exc:
             return error_response(str(exc), status_code=403)
@@ -68,8 +68,7 @@ class SubscriptionApi:
             self._require_revision(body)
             if not isinstance(body.get("target_ids"), list) or not body["target_ids"]:
                 raise ValueError("请至少选择一个已配置的推送目标")
-            result = await asyncio.wait_for(discover_feed(body.get("url", ""), proxy_url=self.proxy_url,
-                                                         **{k: body[k] for k in ("feed_format",) if k in body}), 45)
+            result = await self._discover(body)
             body["url"] = result["url"]
             if not body.get("title"):
                 body["title"] = result["title"]
@@ -99,3 +98,9 @@ class SubscriptionApi:
             raise ValueError("缺少配置修订号，请刷新后重试")
         if revision != self.service.snapshot()["revision"]:
             raise ValueError("配置已发生变化，请刷新后重试")
+
+    async def _discover(self, body):
+        options = {k: body[k] for k in ("feed_format",) if k in body}
+        if self.proxy_context is not None:
+            options["proxy_context"] = self.proxy_context
+        return await asyncio.wait_for(discover_feed(body.get("url", ""), proxy_url=self.proxy_url, **options), 45)

@@ -8,8 +8,10 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 
 if __package__:
     from .feed_document import FeedFormatError, load_feed_document, normalize_feed_format
+    from .proxy_observation import aiohttp_proxy_attempt
 else:
     from feed_document import FeedFormatError, load_feed_document, normalize_feed_format
+    from proxy_observation import aiohttp_proxy_attempt
 
 
 _dns_slots = asyncio.Semaphore(2)
@@ -61,7 +63,7 @@ def validate_public_url(url):
     return parsed
 
 
-async def fetch_public(url, proxy_url=""):
+async def fetch_public(url, proxy_url="", *, proxy_context=None):
     import aiohttp
 
     for _ in range(4):
@@ -74,22 +76,23 @@ async def fetch_public(url, proxy_url=""):
         ip = ips[0]
         netloc = f"[{ip}]" if ":" in ip else ip
         pinned = urlunsplit((parsed.scheme, f"{netloc}:{port}", parsed.path or "/", parsed.query, ""))
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=12), trust_env=False) as session:
-            async with session.get(
-                pinned, headers={"Host": parsed.netloc, "User-Agent": "AstrBot-RSS-Forwarder/1.0"},
-                server_hostname=parsed.hostname if parsed.scheme == "https" else None,
-                proxy=proxy_url or None, allow_redirects=False,
-            ) as response:
-                if response.status in {301, 302, 303, 307, 308}:
-                    url = urljoin(url, response.headers.get("Location", ""))
-                    continue
-                response.raise_for_status()
-                body = bytearray()
-                async for chunk in response.content.iter_chunked(65536):
-                    body.extend(chunk)
-                    if len(body) > 1024 * 1024:
-                        raise ValueError("页面超过订阅发现大小限制")
-                return url, bytes(body)
+        with aiohttp_proxy_attempt(proxy_context, proxy_url, aiohttp.ClientProxyConnectionError):
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=12), trust_env=False) as session:
+                async with session.get(
+                    pinned, headers={"Host": parsed.netloc, "User-Agent": "AstrBot-RSS-Forwarder/1.0"},
+                    server_hostname=parsed.hostname if parsed.scheme == "https" else None,
+                    proxy=proxy_url or None, allow_redirects=False,
+                ) as response:
+                    if response.status in {301, 302, 303, 307, 308}:
+                        url = urljoin(url, response.headers.get("Location", ""))
+                        continue
+                    response.raise_for_status()
+                    body = bytearray()
+                    async for chunk in response.content.iter_chunked(65536):
+                        body.extend(chunk)
+                        if len(body) > 1024 * 1024:
+                            raise ValueError("页面超过订阅发现大小限制")
+                    return url, bytes(body)
     raise ValueError("页面重定向次数过多")
 
 
@@ -109,18 +112,22 @@ def feed_metadata(body):
         return None
 
 
-async def discover_feed(url, *, proxy_url="", fetch=None, feed_format="auto"):
+async def discover_feed(url, *, proxy_url="", fetch=None, feed_format="auto", proxy_context=None):
     expected = normalize_feed_format(feed_format)
     if _discovery_slots.locked():
         raise ValueError("订阅发现正在处理其他请求，请稍后重试")
     async with _discovery_slots:
-        return await _discover_feed(url, proxy_url=proxy_url, fetch=fetch, expected=expected)
+        return await _discover_feed(
+            url, proxy_url=proxy_url, fetch=fetch, expected=expected, proxy_context=proxy_context,
+        )
 
 
-async def _discover_feed(url, *, proxy_url="", fetch=None, expected="auto"):
+async def _discover_feed(url, *, proxy_url="", fetch=None, expected="auto", proxy_context=None):
     validate_public_url(url)
     async def read(address):
-        return await fetch(address) if fetch else await fetch_public(address, proxy_url)
+        if fetch:
+            return await fetch(address)
+        return await fetch_public(address, proxy_url, proxy_context=proxy_context)
     final_url, body = await read(url)
     try:
         return {"url": final_url, **_metadata(body, expected)}

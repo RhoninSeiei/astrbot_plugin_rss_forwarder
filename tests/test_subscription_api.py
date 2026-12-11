@@ -127,6 +127,18 @@ class SubscriptionApiTests(unittest.IsolatedAsyncioTestCase):
         self.service.apply_subscription.assert_not_called()
         self.service.set_enabled.assert_not_called()
 
+    async def test_forward_web_discovery_context_but_keep_runtime_failure_generic(self):
+        context = Mock()
+        self.api.proxy_context = context
+        self.discovery.side_effect = OSError("private-host.invalid proxy-token")
+
+        response = await self._invoke("discover", {"url": "https://example.com/feed"})
+
+        self.discovery.assert_awaited_once_with("https://example.com/feed",
+                                               proxy_url="http://proxy.example:8080", proxy_context=context)
+        self.assertEqual(response, {"status_code": 400, "message": "无法识别订阅源，请检查地址和网络设置"})
+        self._assert_no_mutation_calls()
+
     def test_register_exposes_expected_routes_methods_and_handlers(self):
         context = Mock()
 

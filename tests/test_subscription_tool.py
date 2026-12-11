@@ -14,6 +14,7 @@ class SubscriptionToolTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.module, _, _, _ = helper._load_main("rss_tool_test")
         self.plugin = object.__new__(self.module.RSSPlugin)
+        self.plugin.context = Mock()
         self.plugin._management_ready = True
         self.plugin._committed_raw = {}
         self.plugin.subscriptions = types.SimpleNamespace(
@@ -54,6 +55,22 @@ class SubscriptionToolTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(self.module, "discover_feed", AsyncMock(side_effect=TimeoutError)):
             result = await self.plugin.rss_manage_subscription(self.event, "create", "https://example.com", interval_minutes=1)
         self.assertIn("失败", result)
+        self.plugin.subscriptions.apply_subscription.assert_not_called()
+
+    async def test_observed_discovery_failure_stays_generic_in_chat(self):
+        for origin in ("test:GroupMessage:123", "test:FriendMessage:456"):
+            self.event.unified_msg_origin = origin
+            with (
+                self.subTest(origin=origin),
+                patch.object(self.module, "discover_feed", AsyncMock(side_effect=OSError("private-proxy.invalid token"))) as discover,
+            ):
+                response = await self.plugin.rss_manage_subscription(
+                    self.event, "create", "https://example.com", interval_minutes=1,
+                )
+                self.assertEqual(response, "订阅操作失败，未确认生效。请刷新订阅管理页面核对状态和网络配置。")
+                discover.assert_awaited_once_with(
+                    "https://example.com", proxy_url="", proxy_context=self.plugin.context,
+                )
         self.plugin.subscriptions.apply_subscription.assert_not_called()
 
     async def test_pauses_known_job_with_revision(self):
