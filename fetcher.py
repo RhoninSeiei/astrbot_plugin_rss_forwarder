@@ -1,6 +1,7 @@
 import asyncio
 import re
 from dataclasses import dataclass
+from functools import partial
 from typing import Any
 from urllib.error import HTTPError
 from urllib.parse import urlparse, urlunparse
@@ -10,6 +11,7 @@ from astrbot.api import logger
 
 from .config import RSSConfig
 from .source_http import (
+    _request_source,
     build_rss_request,
     get_response_header,
     request_source,
@@ -102,7 +104,10 @@ class FeedFetcher:
             )
 
         def _request_once():
-            response = request_source(
+            requester = request_source
+            if self._proxy_context is not None:
+                requester = partial(_request_source, proxy_context=self._proxy_context)
+            response = requester(
                 url=url,
                 headers=headers,
                 proxy_url=proxy_url,
@@ -110,7 +115,6 @@ class FeedFetcher:
                 verify_ssl=bool(getattr(feed, "verify_ssl", True)),
                 max_bytes=None,
                 max_redirects=None,
-                **({"proxy_context": self._proxy_context} if self._proxy_context is not None else {}),
             )
             status = int(response.status)
             if status == 304:

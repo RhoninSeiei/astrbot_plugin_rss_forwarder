@@ -440,6 +440,24 @@ def request_source(
     max_bytes: int | None = None,
     max_redirects: int | None = None,
     use_environment_proxy: bool = True,
+) -> SourceHttpResponse:
+    return _request_source(
+        url=url, headers=headers, proxy_url=proxy_url, timeout=timeout,
+        verify_ssl=verify_ssl, max_bytes=max_bytes, max_redirects=max_redirects,
+        use_environment_proxy=use_environment_proxy,
+    )
+
+
+def _request_source(
+    *,
+    url: str,
+    headers: dict[str, str],
+    proxy_url: str,
+    timeout: int,
+    verify_ssl: bool,
+    max_bytes: int | None = None,
+    max_redirects: int | None = None,
+    use_environment_proxy: bool = True,
     proxy_context=None,
     proxy_target: str = "generic",
 ) -> SourceHttpResponse:

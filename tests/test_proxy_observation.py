@@ -9,7 +9,7 @@ from urllib.error import HTTPError, URLError
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
-from source_http import request_source
+from source_http import _request_source
 
 
 @contextmanager
@@ -44,8 +44,8 @@ class UrllibProxyObservationTests(TestCase):
         self.context.get_registered_star.return_value = SimpleNamespace(activated=True, star_cls=self.reporter)
 
     def fetch(self, url, proxy, **kwargs):
-        return request_source(url=url, headers={}, proxy_url=proxy, timeout=2, verify_ssl=True,
-                              use_environment_proxy=False, proxy_context=self.context, **kwargs)
+        return _request_source(url=url, headers={}, proxy_url=proxy, timeout=2, verify_ssl=True,
+                               use_environment_proxy=False, proxy_context=self.context, **kwargs)
 
     def test_http_and_https_pass_the_actual_connection_request_and_original_dial_error(self):
         for scheme, connection_type in (("http", HTTPConnection), ("https", HTTPSConnection)):

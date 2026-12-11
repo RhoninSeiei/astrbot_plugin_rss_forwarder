@@ -7,6 +7,7 @@ import ssl
 import time
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
+from functools import partial
 from html.parser import HTMLParser
 from typing import Any
 from urllib.error import HTTPError, URLError
@@ -16,6 +17,7 @@ from .config import FeedConfig
 from .feed_document import FeedFormatError, load_feed_document, sniff_xml_format
 from .source_http import (
     SourceHttpResponse,
+    _request_source,
     build_nitter_timeline_request,
     build_rss_request,
     request_source,
@@ -355,8 +357,14 @@ class SourceProbeService:
     ) -> ProbeAttempt:
         started = self._clock()
         try:
+            requester = self._requester
+            if self._proxy_context is not None and requester is request_source:
+                requester = partial(
+                    _request_source, proxy_context=self._proxy_context,
+                    proxy_target="twitter" if username else "generic",
+                )
             response = await asyncio.to_thread(
-                self._requester,
+                requester,
                 url=url,
                 headers=dict(headers),
                 proxy_url=proxy_url,
@@ -365,8 +373,6 @@ class SourceProbeService:
                 max_bytes=self.MAX_RESPONSE_BYTES,
                 max_redirects=5,
                 use_environment_proxy=False,
-                **({"proxy_context": self._proxy_context, "proxy_target": "twitter" if username else "generic"}
-                   if self._proxy_context is not None else {}),
             )
             if not 200 <= int(response.status) < 300:
                 error_type, error_message, status = classify_probe_error(
