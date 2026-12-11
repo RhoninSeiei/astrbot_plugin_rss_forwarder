@@ -11,6 +11,8 @@ from urllib.request import ProxyHandler, Request, build_opener
 
 from astrbot.api import logger
 
+from .proxy_observation import urllib_proxy_handlers
+
 from .config import DEFAULT_AGGREGATE_PROMPT, DEFAULT_DAILY_DIGEST_PROMPT, RSSConfig
 
 
@@ -592,10 +594,10 @@ class FeedPipeline:
         return self._build_proxy_opener(
             self._config.github_models_proxy_mode,
             self._config.github_models_proxy_url,
+            target="github",
         )
 
-    @staticmethod
-    def _build_proxy_opener(mode: str, proxy_url: str):
+    def _build_proxy_opener(self, mode: str, proxy_url: str, *, target="generic"):
         normalized_mode = str(mode or "system").strip().lower()
         normalized_proxy_url = str(proxy_url or "").strip()
 
@@ -608,7 +610,8 @@ class FeedPipeline:
             return build_opener(
                 ProxyHandler(
                     {"http": normalized_proxy_url, "https": normalized_proxy_url}
-                )
+                ),
+                *urllib_proxy_handlers(self.context, target=target),
             )
 
         return build_opener()

@@ -65,7 +65,7 @@ class _ProbeReport:
         self._payload = payload or {
             "feed_id": "feed-1",
             "source_type": "rss",
-            "attempts": [],
+            "attempts": [{"mode": "direct_strict", "ok": True, "is_feed": True}],
             "recommendation": {
                 "code": "direct_strict",
                 "verify_ssl": True,
@@ -124,7 +124,7 @@ class CommandsTests(unittest.IsolatedAsyncioTestCase):
             pause_job=AsyncMock(return_value=True),
             resume_job=Mock(return_value=True),
             run_daily_digest_once=AsyncMock(return_value=True),
-            test_translation=AsyncMock(return_value={"input_chars": 11}),
+            test_translation=AsyncMock(return_value={"input_chars": 11, "llm": {"ok": True}}),
         )
         return commands
 
@@ -137,7 +137,8 @@ class CommandsTests(unittest.IsolatedAsyncioTestCase):
         text = [msg async for msg in commands.rss_status(_AdminEvent("/rss status"))][0]
         self.assertIn("最近轮询：2026-11-02 12:00", text)
         self.assertIn("最近确认投递：2026-11-01 10:00", text)
-        self.assertIn("读取失败来源=bad", text)
+        self.assertIn("读取失败来源数=1", text)
+        self.assertNotIn("bad", text)
         self.assertIn("目标组合=2", text)
 
     async def test_rss_management_routes_deny_non_admin_without_side_effects(self):
@@ -164,7 +165,8 @@ class CommandsTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(commands.scheduler.mock_calls, [])
                 self.assertEqual(commands.source_probe_service.calls, [])
                 self.assertEqual(len(results), 1)
-                self.assertIn("权限不足", results[0])
+                diagnostic = message.split()[1].lower() in {"list", "status", "probe", "test", "test_translate"}
+                self.assertIn("暂时无法完成此请求" if diagnostic else "权限不足", results[0])
                 self.assertNotIn("跨会话日报错误", results[0])
 
     async def test_rss_management_fails_closed_when_admin_identity_is_unavailable(self):
@@ -191,12 +193,12 @@ class CommandsTests(unittest.IsolatedAsyncioTestCase):
     async def test_rss_management_routes_allow_admin(self):
         cases = (
             ("/rss list", call.storage.get_daily_digest_status("digest-1"), "日报任务列表"),
-            ("/rss status", call.storage.get_daily_digest_status("digest-1"), "跨会话日报错误"),
+            ("/rss status", call.storage.get_daily_digest_status("digest-1"), "日报最近错误：操作未完成"),
             ("/rss run job-1", call.run_job_once(job_id="job-1"), "已触发任务 job-1"),
             ("/rss pause job-1", call.pause_job("job-1"), "任务已暂停：job-1"),
             ("/rss resume job-1", call.resume_job("job-1"), "任务已恢复：job-1"),
-            ("/rss test sample text", call.test_translation(sample_text="sample text"), "输入字符数：11"),
-            ("/rss test_translate sample text", call.test_translation(sample_text="sample text"), "输入字符数：11"),
+            ("/rss test sample text", call.test_translation(sample_text="sample text"), "翻译测试完成。"),
+            ("/rss test_translate sample text", call.test_translation(sample_text="sample text"), "翻译测试完成。"),
             ("/rss digest run digest-1", call.run_daily_digest_once("digest-1"), "已触发日报 digest-1"),
         )
         for message, expected_call, expected_text in cases:
@@ -211,6 +213,37 @@ class CommandsTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(commands.scheduler.mock_calls, calls + [expected_call])
                 self.assertEqual(len(results), 1)
                 self.assertIn(expected_text, results[0])
+                self.assertNotIn("跨会话日报错误", results[0])
+
+    async def test_chat_diagnostics_do_not_return_provider_or_saved_failure_details(self):
+        commands = self._management_commands()
+        private_detail = "private-proxy.invalid account-token log marker"
+        commands.scheduler.last_results = {"job": types.SimpleNamespace(
+            started_at=datetime(2026, 11, 2, 12), error_summary=private_detail,
+            failed_feed_ids=[private_detail], pending_target_count=1,
+        )}
+        commands.scheduler.storage.get_daily_digest_status.return_value = {"last_error": private_detail}
+        commands.scheduler.test_translation.return_value = {
+            "config": {"github_models_proxy_mode": "custom"},
+            "github": {"ok": False, "provider_id": private_detail, "error": private_detail, "preview": private_detail},
+        }
+        for origin in ("test:GroupMessage:1", "test:FriendMessage:2"):
+            for command in ("/rss status", "/rss list", "/rss run job", "/rss test sample"):
+                with self.subTest(origin=origin, command=command):
+                    event = _AdminEvent(command)
+                    event.unified_msg_origin = origin
+                    [answer] = [r async for r in commands.rss_router(event)]
+                    self.assertNotIn(private_detail, answer)
+                    self.assertNotIn("proxy", answer)
+                    self.assertNotIn("GitHub", answer)
+                    if command.startswith("/rss test"):
+                        self.assertEqual(answer, "暂时无法完成此请求，请稍后重试。")
+
+    async def test_status_storage_error_has_no_exception_body(self):
+        commands = self._management_commands()
+        commands.scheduler.storage.get_feed_state.side_effect = RuntimeError("exception body")
+        [answer] = [row async for row in commands.rss_router(_AdminEvent("/rss status"))]
+        self.assertEqual(answer, "暂时无法完成此请求，请稍后重试。")
 
     async def test_rss_reset_requires_exact_confirmation_argument(self):
         for arguments in ("", " job-1", " confirm job-1", " job-1 confirm"):
@@ -303,9 +336,9 @@ class CommandsTests(unittest.IsolatedAsyncioTestCase):
             )
         ]
 
-        self.assertEqual(results, ["未找到指定来源。"])
+        self.assertEqual(results, ["暂时无法完成此请求，请稍后重试。"])
 
-    async def test_rss_probe_formats_attempts_and_final_recommendation(self):
+    async def test_rss_probe_does_not_publish_attempts_or_recommendations(self):
         payload = {
             "feed_id": "feed-1",
             "source_type": "rss",
@@ -354,21 +387,7 @@ class CommandsTests(unittest.IsolatedAsyncioTestCase):
                 _FakeEvent("/rss probe feed-1")
             )
         ]
-        lines = results[0].splitlines()
-
-        self.assertIn(
-            "direct_strict：成功 延迟=18ms HTTP=200 内容=已识别(rss) 分类错误=-",
-            lines,
-        )
-        self.assertIn(
-            "proxy_strict：失败 延迟=27ms HTTP=502 内容=未识别 分类错误=proxy",
-            lines,
-        )
-        self.assertEqual(
-            lines[-1],
-            "建议：默认网络与严格证书校验可用。 "
-            "code=direct_strict verify_ssl=true use_proxy=false",
-        )
+        self.assertEqual(results, ["来源可读取。"])
 
     async def test_rss_probe_output_omits_secrets_proxy_address_and_full_query(self):
         secret = "source-secret-key"
@@ -423,7 +442,7 @@ class CommandsTests(unittest.IsolatedAsyncioTestCase):
             )
         ]
         message = results[0]
-
+        self.assertEqual(message, "暂时无法完成此请求，请稍后重试。")
         self.assertNotIn(secret, message)
         self.assertNotIn("proxy-password", message)
         self.assertNotIn(proxy_address, message)
@@ -559,7 +578,7 @@ class CommandsTests(unittest.IsolatedAsyncioTestCase):
         except Exception as exc:
             self.fail(f"普通探测异常逸出：{type(exc).__name__}")
 
-        self.assertEqual(results, ["来源探测失败，请稍后重试。"])
+        self.assertEqual(results, ["暂时无法完成此请求，请稍后重试。"])
         self.assertNotIn("probe-secret-detail", results[0])
 
     async def test_rss_probe_returns_fixed_message_when_report_serialization_raises(self):
@@ -583,7 +602,7 @@ class CommandsTests(unittest.IsolatedAsyncioTestCase):
         except Exception as exc:
             self.fail(f"普通报告异常逸出：{type(exc).__name__}")
 
-        self.assertEqual(results, ["来源探测失败，请稍后重试。"])
+        self.assertEqual(results, ["暂时无法完成此请求，请稍后重试。"])
         self.assertNotIn("report-secret-detail", results[0])
 
     async def test_rss_probe_returns_fixed_message_when_formatting_raises(self):
@@ -611,7 +630,7 @@ class CommandsTests(unittest.IsolatedAsyncioTestCase):
         except Exception as exc:
             self.fail(f"普通格式化异常逸出：{type(exc).__name__}")
 
-        self.assertEqual(results, ["来源探测失败，请稍后重试。"])
+        self.assertEqual(results, ["暂时无法完成此请求，请稍后重试。"])
         self.assertNotIn("format-secret-detail", results[0])
 
     async def test_rss_help_describes_probe_as_non_persistent_connectivity_check(self):

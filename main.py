@@ -17,7 +17,7 @@ from .scheduler import RSSScheduler
 from .semantic_dedup import SemanticDedupService
 from .source_probe import SourceProbeService
 from .storage import FeedStorage
-from .subscription_management import SubscriptionManagementService, safe_validation_error
+from .subscription_management import SubscriptionManagementService
 from .subscription_discovery import discover_feed
 
 
@@ -53,11 +53,11 @@ class RSSPlugin(Star, RSSCommands):
             delete_kv_data=getattr(self, "delete_kv_data", None),
         )
         self._storage = storage
-        fetcher = FeedFetcher(config=config, storage=storage)
+        fetcher = FeedFetcher(config=config, storage=storage, proxy_context=context)
         dispatcher = FeedDispatcher(context=context, config=config, storage=storage, renderer=self)
         pipeline = FeedPipeline(context=context, config=config)
         semantic_deduper = SemanticDedupService(context=context, config=config, storage=storage)
-        source_probe_service = SourceProbeService()
+        source_probe_service = SourceProbeService(proxy_context=context)
         RSSCommands.__init__(
             self,
             source_probe_service=source_probe_service,
@@ -115,7 +115,7 @@ class RSSPlugin(Star, RSSCommands):
         config.timezone = self.scheduler._config.timezone
         return RSSScheduler(
             config=config,
-            fetcher=FeedFetcher(config=config, storage=self._storage),
+            fetcher=FeedFetcher(config=config, storage=self._storage, proxy_context=self.context),
             parser=FeedParser(),
             dispatcher=FeedDispatcher(context=self.context, config=config, storage=self._storage, renderer=self),
             storage=self._storage,
@@ -177,11 +177,9 @@ class RSSPlugin(Star, RSSCommands):
             else:
                 return "未知操作。可用操作为 list、discover、create、pause、resume。"
             return json.dumps(result, ensure_ascii=False)
-        except ValueError as exc:
-            return f"订阅操作被拒绝：{safe_validation_error(exc)}"
         except Exception:
             logger.warning("RSS subscription tool failed action=%s", action)
-            return "订阅操作失败，未确认生效。请刷新订阅管理页面核对状态和网络配置。"
+            return "订阅操作失败，未确认生效。请在订阅管理页面核对状态。"
 
     # NOTE:
     # 这些装饰器必须挂在主插件模块(main.py)中的类方法上，

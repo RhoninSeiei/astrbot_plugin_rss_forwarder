@@ -20,6 +20,11 @@ from urllib.request import (
     build_opener,
 )
 
+if __package__:
+    from .proxy_observation import urllib_proxy_handlers
+else:
+    from proxy_observation import urllib_proxy_handlers
+
 
 _SOCKS4_SCHEMES = ("socks4://",)
 _HTTPX_SOCKS_SCHEMES = ("socks://", "socks5://", "socks5h://")
@@ -435,6 +440,8 @@ def request_source(
     max_bytes: int | None = None,
     max_redirects: int | None = None,
     use_environment_proxy: bool = True,
+    proxy_context=None,
+    proxy_target: str = "generic",
 ) -> SourceHttpResponse:
     if max_bytes is not None and max_bytes <= 0:
         raise ValueError("max_bytes must be greater than zero")
@@ -471,10 +478,12 @@ def request_source(
     else:
         proxy_handler = ProxyHandler({})
 
-    opener_handlers: list[Any] = [
-        proxy_handler,
-        HTTPSHandler(context=build_ssl_context(verify_ssl)),
-    ]
+    ssl_context = build_ssl_context(verify_ssl)
+    opener_handlers: list[Any] = [proxy_handler]
+    if normalized_proxy and proxy_context is not None:
+        opener_handlers.extend(urllib_proxy_handlers(proxy_context, target=proxy_target, ssl_context=ssl_context))
+    else:
+        opener_handlers.append(HTTPSHandler(context=ssl_context))
     opener_handlers.append(_SafeRedirectHandler(max_redirects))
 
     opener = build_opener(*opener_handlers)

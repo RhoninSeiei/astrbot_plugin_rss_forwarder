@@ -16,6 +16,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from astrbot.api import logger
 
+from .proxy_observation import urllib_proxy_handlers
+
 from .config import RSSConfig
 from .aggregate_card_image import AggregateCardImageRenderer
 from .daily_digest_image import DailyDigestImageRenderer
@@ -451,7 +453,10 @@ class FeedDispatcher:
         request = Request(image_url, headers=headers)
         proxy_url = str(item.get("proxy_url", "") or "").strip()
         opener = (
-            build_opener(ProxyHandler({"http": proxy_url, "https": proxy_url}))
+            build_opener(
+                ProxyHandler({"http": proxy_url, "https": proxy_url}),
+                *urllib_proxy_handlers(self.context),
+            )
             if proxy_url
             else build_opener()
         )

@@ -100,7 +100,7 @@ def _load_main(package_name: str):
         async def stop(self):
             self.stopped = True
 
-    class SourceProbeService:
+    class SourceProbeService(DummyComponent):
         pass
 
     stubs = {

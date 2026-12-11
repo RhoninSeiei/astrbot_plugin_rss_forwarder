@@ -58,16 +58,16 @@ class SubscriptionToolTests(unittest.IsolatedAsyncioTestCase):
         self.plugin.subscriptions.apply_subscription.assert_not_called()
 
     async def test_observed_discovery_failure_stays_generic_in_chat(self):
-        for origin in ("test:GroupMessage:123", "test:FriendMessage:456"):
+        for origin, error in (("test:GroupMessage:123", OSError), ("test:FriendMessage:456", ValueError)):
             self.event.unified_msg_origin = origin
             with (
                 self.subTest(origin=origin),
-                patch.object(self.module, "discover_feed", AsyncMock(side_effect=OSError("private-proxy.invalid token"))) as discover,
+                patch.object(self.module, "discover_feed", AsyncMock(side_effect=error("private-proxy.invalid token"))) as discover,
             ):
                 response = await self.plugin.rss_manage_subscription(
                     self.event, "create", "https://example.com", interval_minutes=1,
                 )
-                self.assertEqual(response, "订阅操作失败，未确认生效。请刷新订阅管理页面核对状态和网络配置。")
+                self.assertEqual(response, "订阅操作失败，未确认生效。请在订阅管理页面核对状态。")
                 discover.assert_awaited_once_with(
                     "https://example.com", proxy_url="", proxy_context=self.plugin.context,
                 )

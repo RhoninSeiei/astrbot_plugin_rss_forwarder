@@ -263,9 +263,12 @@ class SourceProbeService:
         self,
         requester: Callable[..., SourceHttpResponse] = request_source,
         clock: Callable[[], float] = time.monotonic,
+        *,
+        proxy_context=None,
     ) -> None:
         self._requester = requester
         self._clock = clock
+        self._proxy_context = proxy_context
 
     async def probe(
         self,
@@ -362,6 +365,8 @@ class SourceProbeService:
                 max_bytes=self.MAX_RESPONSE_BYTES,
                 max_redirects=5,
                 use_environment_proxy=False,
+                **({"proxy_context": self._proxy_context, "proxy_target": "twitter" if username else "generic"}
+                   if self._proxy_context is not None else {}),
             )
             if not 200 <= int(response.status) < 300:
                 error_type, error_message, status = classify_probe_error(

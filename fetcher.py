@@ -31,9 +31,10 @@ class FetchedFeed:
 class FeedFetcher:
     """抓取层：负责从远端源拉取订阅文档。"""
 
-    def __init__(self, config: RSSConfig, storage: FeedStorage) -> None:
+    def __init__(self, config: RSSConfig, storage: FeedStorage, *, proxy_context=None) -> None:
         self._config = config
         self._storage = storage
+        self._proxy_context = proxy_context
         self._twitter_fetcher = TwitterTimelineFetcher(storage=storage)
         self._twitter_media_cache_dir = storage.plugin_cache_dir() / "twitter_media"
         self._relaxed_tls_warned_feed_ids: set[str] = set()
@@ -109,6 +110,7 @@ class FeedFetcher:
                 verify_ssl=bool(getattr(feed, "verify_ssl", True)),
                 max_bytes=None,
                 max_redirects=None,
+                **({"proxy_context": self._proxy_context} if self._proxy_context is not None else {}),
             )
             status = int(response.status)
             if status == 304:
