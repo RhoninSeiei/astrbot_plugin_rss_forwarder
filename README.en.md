@@ -36,7 +36,7 @@ This project is not meant to be a drop-in clone of [`Soulter/astrbot_plugin_rss`
 - Startup-safe first poll delay: waits `45` seconds by default before the first poll after plugin startup.
 - Deduplication + feed cursor persistence (ETag / Last-Modified / last_success_time).
 - Admin commands: `/rss list`, `/rss status`, `/rss run [job_id]`, `/rss pause [job_id]`, `/rss resume [job_id]`, `/rss digest run [digest_id]`.
-- Three-stage translation chain: `LLM -> Google Translate -> GitHub Models`.
+- Translation order: LLM, Google Translate, then the original text.
 - `text` / `image` rendering mode.
 - Daily digests support both `text` and `image` rendering, and can use a GUI-editable prompt template.
 
@@ -67,7 +67,7 @@ The plugin ships `_conf_schema.json`, so all major settings can be edited from A
 - `translation.github_models_*`
 - `dedup_ttl_seconds`, `startup_delay_seconds`, `render_mode`, `summary_max_chars`, `render_card_template`
 
-Translation order in the UI matches runtime order: `LLM -> Google -> GitHub Models`.
+[GitHub Models was retired](https://docs.github.com/en/github-models). Existing GitHub Models settings are retained for compatibility. The plugin no longer reads the token or calls that service.
 
 Key translation fields:
 
@@ -82,12 +82,6 @@ Key translation fields:
 - `translation.google_translate_timeout_seconds`
 - `translation.google_translate_proxy_mode`
 - `translation.google_translate_proxy_url`
-- `translation.github_models_enabled`
-- `translation.github_models_model`
-- `translation.github_models_timeout_seconds`
-- `translation.github_models_token_file`
-- `translation.github_models_proxy_mode`
-- `translation.github_models_proxy_url`
 
 Example:
 
@@ -104,11 +98,7 @@ Example:
     "google_translate_target_lang": "zh-CN",
     "google_translate_timeout_seconds": 15,
     "google_translate_proxy_mode": "system",
-    "google_translate_proxy_url": "",
-    "github_models_enabled": true,
-    "github_models_model": "openai/gpt-4o-mini",
-    "github_models_timeout_seconds": 15,
-    "github_models_token_file": "github.token"
+    "google_translate_proxy_url": ""
   }
 }
 ```
@@ -165,10 +155,6 @@ Configure an available model provider in AstrBot first, then select it in `trans
 ### 2. Google Cloud Translation API key
 
 Create a Google Cloud project, enable `Cloud Translation API` Basic v2, then create an API key under `APIs & Services -> Credentials`. Paste that key into `translation.google_translate_api_key`.
-
-### 3. GitHub Models token
-
-Create a GitHub token with `models` access. The plugin reads it from `data/github.token` by default, or from `ASTRBOT_GITHUB_TOKEN`, `GITHUB_TOKEN`, or `GH_TOKEN`. `translation.github_models_token_file` can be changed from the plugin UI if another file path is preferred.
 
 ## Roadmap
 

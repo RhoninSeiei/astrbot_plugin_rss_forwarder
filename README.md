@@ -32,7 +32,7 @@
 - 支持任务级语义重复判定：同一轮询任务中多个源报道同一事件时，可通过模型判定后只推送首条代表新闻。
 - `/rss help` 对所有用户开放。查看全局状态、手动推送、暂停、恢复、探测和翻译测试等管理操作仅限 AstrBot 管理员。`/rss reset` 只显示影响范围，`/rss reset confirm` 才会清空全插件去重记录。
 - 支持日报汇总：`daily_digests[]`、`/rss digest run [digest_id]`。
-- 支持三级翻译链路：LLM、Google Translate、GitHub Models。
+- 优先使用 LLM 翻译，失败后尝试 Google 翻译；两者均不可用时保留原文。
 - 支持 text / image 两种渲染模式；日报图片由本地 Pillow 生成，普通 RSS 图卡继续使用 `html_render`。
 
 ## 快速配置图示
@@ -235,11 +235,7 @@ AstrBot v4.24.1 已支持 Plugin Pages。在该版本中，入口可能显示页
   - `google_translate_target_lang`：目标语言（默认 `zh-CN`）
   - `google_translate_timeout_seconds`：Google 超时
   - `google_translate_proxy_mode` / `google_translate_proxy_url`：Google 独立代理
-  - `github_models_enabled`：是否启用 GitHub Models 第二后备
-  - `github_models_model`：GitHub Models 模型 ID
-  - `github_models_timeout_seconds`：GitHub Models 超时
-  - `github_models_token_file`：GitHub token 文件路径，默认按 `data/github.token` 解析
-  - `github_models_proxy_mode` / `github_models_proxy_url`：GitHub Models 独立代理
+  - `github_models_*`：仅保留旧配置。[GitHub Models 已退役](https://docs.github.com/en/github-models)，插件不会读取令牌或调用该服务。
 - 其他
   - `dedup_ttl_seconds`
   - `startup_delay_seconds`
@@ -383,11 +379,7 @@ AstrBot v4.24.1 已支持 Plugin Pages。在该版本中，入口可能显示页
     "google_translate_target_lang": "zh-CN",
     "google_translate_timeout_seconds": 15,
     "google_translate_proxy_mode": "system",
-    "google_translate_proxy_url": "",
-    "github_models_enabled": true,
-    "github_models_model": "openai/gpt-4o-mini",
-    "github_models_timeout_seconds": 15,
-    "github_models_token_file": "github.token"
+    "google_translate_proxy_url": ""
   },
   "render_mode": "text",
   "display_source": true,
@@ -419,8 +411,7 @@ AstrBot v4.24.1 已支持 Plugin Pages。在该版本中，入口可能显示页
 - 日报任务 `render_mode = image` 时，使用插件内置 Pillow 渲染器和本地预制素材生成图片。
 - `llm_enabled = true` 时，依赖 AstrBot 已配置可用的大模型提供商。
 - `google_translate_enabled = true` 时，依赖 Google Cloud Translation API Key。
-- `github_models_enabled = true` 时，默认从 `data/github.token` 读取 GitHub token，也可使用 `ASTRBOT_GITHUB_TOKEN`、`GITHUB_TOKEN` 或 `GH_TOKEN`。
-- 翻译顺序：LLM -> Google -> GitHub Models。若仅开启其中一层，则直接使用该层。
+- LLM 超时、返回无效内容或明显未译的外文时，尝试已启用的 Google 翻译。聚合部分漏译时仅补译相关段落；日报生成失败时批量翻译标题。翻译仍失败的条目保留原文。
 - `source_type=twitter` 时，依赖可访问的 Nitter 镜像站；如运行环境访问受限，可在 feed 中配置 `proxy_url`。
 
 若上述 AstrBot 能力未配置，本插件会记录日志并自动降级，不影响基础 RSS 文本推送。
@@ -434,10 +425,6 @@ AstrBot v4.24.1 已支持 Plugin Pages。在该版本中，入口可能显示页
 ### 2）Google Cloud Translation API Key
 
 在 Google Cloud Console 创建项目，启用 `Cloud Translation API` 的 Basic v2，再在 `APIs & Services -> Credentials` 中创建 API Key。创建完成后，将 Key 填入插件面板的 `translation.google_translate_api_key`。
-
-### 3）GitHub Models Token
-
-在 GitHub 账户中创建带有 `models` 权限的 token，推荐放入 AstrBot `data` 目录映射的 `github.token` 文件，也可以通过环境变量 `ASTRBOT_GITHUB_TOKEN`、`GITHUB_TOKEN` 或 `GH_TOKEN` 提供。插件面板中的 `translation.github_models_token_file` 默认值就是 `github.token`。
 
 ## 开发参考
 

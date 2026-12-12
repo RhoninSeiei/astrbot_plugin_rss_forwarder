@@ -36,7 +36,7 @@ v0.10.0 以降、QQ 公式の WebSocket および Webhook 配信先には、Astr
 - 起動直後の初回遅延：プラグイン起動後、既定で `45` 秒待ってから最初のポーリングを行います。
 - 重複排除・ETag/Last-Modified 永続化。
 - 管理コマンド：`/rss list` / `/rss status` / `/rss run` / `/rss pause` / `/rss resume` / `/rss digest run [digest_id]`。
-- 3 段階の翻訳チェーン：`LLM -> Google Translate -> GitHub Models`。
+- 翻訳は LLM、Google 翻訳の順で試し、失敗した場合は原文を使用します。
 - 日報は `text` と `image` の両方に対応し、GUI からプロンプトを調整できます。
 
 ## `astrbot_plugin_rss` との主な違い
@@ -68,7 +68,7 @@ Twitter 専用運用、チャット内でのフォロー管理、リンク認識
 - `startup_delay_seconds`
 - `render_mode` / `summary_max_chars` / `render_card_template`
 
-翻訳の順序は管理画面と実行時で共通です：`LLM -> Google -> GitHub Models`
+[GitHub Models は提供を終了しました](https://docs.github.com/en/github-models)。旧設定は互換性のために保持されますが、トークンの読み取りやリクエストの送信は行いません。
 
 主な翻訳項目:
 
@@ -83,12 +83,6 @@ Twitter 専用運用、チャット内でのフォロー管理、リンク認識
 - `translation.google_translate_timeout_seconds`
 - `translation.google_translate_proxy_mode`
 - `translation.google_translate_proxy_url`
-- `translation.github_models_enabled`
-- `translation.github_models_model`
-- `translation.github_models_timeout_seconds`
-- `translation.github_models_token_file`
-- `translation.github_models_proxy_mode`
-- `translation.github_models_proxy_url`
 
 例:
 
@@ -105,11 +99,7 @@ Twitter 専用運用、チャット内でのフォロー管理、リンク認識
     "google_translate_target_lang": "zh-CN",
     "google_translate_timeout_seconds": 15,
     "google_translate_proxy_mode": "system",
-    "google_translate_proxy_url": "",
-    "github_models_enabled": true,
-    "github_models_model": "openai/gpt-4o-mini",
-    "github_models_timeout_seconds": 15,
-    "github_models_token_file": "github.token"
+    "google_translate_proxy_url": ""
   }
 }
 ```
@@ -166,10 +156,6 @@ AstrBot v4.24.1 は Plugin Pages をサポートしています。このバー�
 ### 2. Google Cloud Translation API Key
 
 Google Cloud Console でプロジェクトを作成し、`Cloud Translation API` Basic v2 を有効化してから、`APIs & Services -> Credentials` で API Key を発行します。発行した Key を `translation.google_translate_api_key` に設定します。
-
-### 3. GitHub Models Token
-
-`models` 権限を持つ GitHub token を作成します。既定では `data/github.token` から読み取り、必要に応じて `ASTRBOT_GITHUB_TOKEN`、`GITHUB_TOKEN`、`GH_TOKEN` でも指定できます。別のファイルを使う場合は `translation.github_models_token_file` を変更します。
 
 ## ロードマップ
 

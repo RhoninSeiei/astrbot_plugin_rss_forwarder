@@ -96,13 +96,13 @@ class TranslationRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(item["_source_summary"], self.entry["summary"])
         self.github.assert_not_called()
 
-    async def test_synchronous_provider_failure_and_google_echo_continue_to_github(self):
+    async def test_synchronous_provider_failure_and_google_echo_preserve_original(self):
         self.ctx.llm_generate = Mock(side_effect=RuntimeError("provider rejected request"))
         self.google.return_value = list(self.entry.values())
         item = await self.pipe.process(self.entry)
-        self.assertEqual(item["title"], "显卡新品上市")
+        self.assertEqual(item["title"], self.entry["title"])
         self.google.assert_called_once()
-        self.github.assert_called_once()
+        self.github.assert_not_called()
 
     async def test_explicit_non_chinese_google_target_and_brands_are_preserved(self):
         self.config.google_translate_target_lang = "en"
@@ -120,7 +120,9 @@ class TranslationRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.github.return_value = json.dumps(self.entry)
         report = await self.pipe.diagnose_translation(self.entry)
         self.assertEqual(report["selected_engine"], "fallback")
-        self.assertEqual(report["github"]["error"], "untranslated")
+        self.assertEqual(report["github"]["error"], "retired")
+        self.assertFalse(report["github"]["enabled"])
+        self.assertEqual(report["github"]["token_source"], "")
         item = await self.pipe.process(dict(self.entry, title="<b>New GPUs released</b>"))
         self.assertEqual(item["title"], self.entry["title"])
         self.assertEqual(item["summary"], self.entry["summary"])
@@ -164,21 +166,33 @@ class TranslationRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("新显卡发布", result["content"])
         self.assertNotIn("New GPUs released", result["content"])
 
-    async def test_google_http_failure_falls_back_through_real_github_response_parser(self):
+    async def test_google_http_failure_returns_original_without_contacting_retired_service(self):
         pipe = FeedPipeline(self.ctx, self.config)
         pipe._resolve_github_models_token = Mock(return_value="fixture")
+        pipe._github_models_translate_blocking = self.github
         pipe._build_google_opener = Mock()
         pipe._build_google_opener.return_value.open.side_effect = HTTPError(
             "https://example.invalid/", 429, "rate limited", {}, BytesIO(b"private"),
         )
-        pipe._build_github_models_opener = Mock()
-        response = {"choices": [{"message": {"content": self.github.return_value}}]}
-        pipe._build_github_models_opener.return_value.open.return_value = BytesIO(json.dumps(response).encode())
         report = await pipe.diagnose_translation(self.entry)
         self.assertEqual(report["google"]["error"], "http:429")
-        self.assertEqual(report["selected_engine"], "github_models")
-        self.assertIn("显卡新品上市", report["github"]["preview"])
+        self.assertEqual(report["selected_engine"], "fallback")
+        self.assertEqual(report["github"]["error"], "retired")
         self.assertNotIn("private", str(report))
+        pipe._resolve_github_models_token.assert_not_called()
+        self.github.assert_not_called()
+
+    async def test_retired_channel_disabled_across_all_paths_even_with_existing_settings(self):
+        self.google.side_effect = TimeoutError
+        result = await self.pipe.process(self.entry)
+        aggregate = await self.pipe.build_aggregate_content({}, [self.entry])
+        digest = await self.pipe.build_daily_digest_content({}, [self.entry])
+        self.assertEqual(result["title"], self.entry["title"])
+        self.assertEqual(aggregate["sections"][0]["title"], self.entry["title"])
+        self.assertIn(self.entry["title"], digest["content"])
+        self.pipe._resolve_github_models_token.assert_not_called()
+        self.github.assert_not_called()
+        self.assertTrue(self.config.github_models_enabled)
 
     async def test_missing_google_row_does_not_shift_digest_titles(self):
         pipe = FeedPipeline(self.ctx, self.config)
@@ -191,23 +205,22 @@ class TranslationRecoveryTests(unittest.IsolatedAsyncioTestCase):
         items = [{"title": title, "source": "A"} for title in ("First", "Second", "Third")]
         result = await pipe.build_daily_digest_content({}, items)
         self.assertEqual(parse_qs(opener.open.call_args.args[0].data.decode())["q"], ["First", "Second", "Third"])
-        self.assertEqual(result["content"], "1. [A] 第一条\n2. [A] 显卡新品上市\n3. [A] 第三条")
-        self.github.assert_called_once()
-        self.assertEqual(self.github.call_args.args[0]["title"], "Second")
+        self.assertEqual(result["content"], "1. [A] 第一条\n2. [A] Second\n3. [A] 第三条")
+        self.github.assert_not_called()
 
     async def test_digest_timeout_preserves_completed_titles_and_original_for_remainder(self):
-        self.config.google_translate_enabled = False
-        self.config.github_models_timeout_seconds = 0.05
+        self.config.google_translate_timeout_seconds = 0.05
 
-        async def delayed(source):
-            if source["title"] == "First":
-                return {"title": "第一条"}, "ok"
+        async def delayed(texts):
+            if texts[0] == "News 0":
+                return ["译文"] * len(texts), "ok"
             await asyncio.Event().wait()
 
-        self.pipe._try_github_models_translate_fields = delayed
-        items = [{"title": title, "source": "A"} for title in ("First", "Second", "Third")]
-        result = await asyncio.wait_for(self.pipe.build_daily_digest_content({}, items), 1)
-        self.assertEqual(result["content"], "1. [A] 第一条\n2. [A] Second\n3. [A] Third")
+        self.pipe._google_texts = delayed
+        items = [{"title": f"News {i}", "source": "A"} for i in range(65)]
+        result = await asyncio.wait_for(self.pipe.build_daily_digest_content({"max_items": 65}, items), 1)
+        self.assertEqual(result["content"].splitlines()[-2:], ["64. [A] 译文", "65. [A] News 64"])
+        self.github.assert_not_called()
 
     async def test_error_role_never_publishes_provider_body(self):
         self.ctx.llm_generate = AsyncMock(return_value=types.SimpleNamespace(
@@ -242,7 +255,7 @@ class TranslationRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(item["title"], "游戏新品发布")
         self.google.assert_not_called()
 
-    async def test_digest_batches_foreign_titles_and_only_recovers_untranslated_rows(self):
+    async def test_digest_batches_foreign_titles_and_preserves_untranslated_rows(self):
         self.google.return_value = ["新显卡发布", "More graphics cards arrive"]
         items = [
             dict(self.entry, feed_title="A"),
@@ -251,9 +264,8 @@ class TranslationRecoveryTests(unittest.IsolatedAsyncioTestCase):
         ]
         result = await self.pipe.build_daily_digest_content({}, items)
         self.google.assert_called_once_with([self.entry["title"], items[2]["title"]])
-        self.github.assert_called_once()
-        self.assertEqual(self.github.call_args.args[0]["title"], items[2]["title"])
-        self.assertEqual(result["content"], "1. [A] 新显卡发布\n2. [B] 硬件更新\n3. [C] 显卡新品上市")
+        self.github.assert_not_called()
+        self.assertEqual(result["content"], "1. [A] 新显卡发布\n2. [B] 硬件更新\n3. [C] More graphics cards arrive")
         self.assertEqual(result["engine"], "fallback")
         self.ctx.llm_generate.assert_awaited_once()
         self.assertEqual(items[0]["title"], "New GPUs released")
@@ -264,7 +276,8 @@ class TranslationRecoveryTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(response=response):
                 self.ctx.llm_generate = AsyncMock(return_value=response)
                 result = await self.pipe.build_daily_digest_content({}, [dict(self.entry, source="A")])
-                self.assertEqual(result["content"], "1. [A] 显卡新品上市")
+                self.assertEqual(result["content"], "1. [A] New GPUs released")
+                self.github.assert_not_called()
 
     async def test_custom_english_digest_remains_valid(self):
         self.ctx.llm_generate = AsyncMock(return_value="1. New GPUs released")
@@ -416,43 +429,13 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls["google"], 1)
         self.assertEqual(calls["github"], 0)
 
-    async def test_fallback_to_github_models_when_google_fails(self):
-        class FailingContext(_DummyContext):
-            async def llm_generate(self, **kwargs):
-                raise RuntimeError("boom")
-
-        ctx = FailingContext()
-        cfg = RSSConfig(
-            feeds=[],
-            targets=[],
-            jobs=[],
-            llm_enabled=True,
-            llm_provider_id="manual-provider",
-            github_models_enabled=True,
-            google_translate_enabled=True,
-            google_translate_api_key="k",
-        )
-        pipe = FeedPipeline(ctx, cfg)
-
-        calls = {"github": 0, "google": 0}
-
-        async def fail_google(_source):
-            calls["google"] += 1
-            return {}, "exception:RuntimeError"
-
-        async def github_mock(_source):
-            calls["github"] += 1
-            return {"title": "GitHub标题", "summary": "GitHub摘要"}, "ok"
-
-        pipe._try_google_translate_fields = fail_google
-        pipe._try_github_models_translate_fields = github_mock
-
-        out = await pipe.process({"title": "Hello", "summary": "World"})
-
-        self.assertEqual(out.get("title"), "GitHub标题")
-        self.assertEqual(out.get("summary"), "GitHub摘要")
-        self.assertEqual(calls["google"], 1)
-        self.assertEqual(calls["github"], 1)
+    async def test_only_retired_channel_enabled_is_a_noop(self):
+        cfg = RSSConfig(feeds=[], targets=[], jobs=[], github_models_enabled=True)
+        pipe = FeedPipeline(_DummyContext(), cfg)
+        pipe._resolve_github_models_token = Mock(return_value="")
+        entry = {"title": "Original title"}
+        self.assertIs(await pipe.process(entry), entry)
+        pipe._resolve_github_models_token.assert_not_called()
 
     async def test_prompt_uses_cleaned_content_without_html_tags(self):
         ctx = _DummyContext()

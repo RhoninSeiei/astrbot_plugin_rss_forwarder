@@ -471,8 +471,8 @@
   },
   "translation": {
     "type": "object",
-    "description": "翻译增强（LLM / Google / GitHub Models）",
-    "hint": "顺序：LLM -> Google -> GitHub Models。前一层失败后，将自动尝试下一层。",
+    "description": "翻译增强（LLM / Google）",
+    "hint": "优先使用 LLM，失败时尝试已启用的 Google 翻译。均不可用时保留原文。",
     "items": {
       "llm_enabled": {
         "type": "bool",
@@ -563,7 +563,8 @@
       "github_models_enabled": {
         "type": "bool",
         "default": false,
-        "description": "启用 GitHub Models 第二后备"
+        "description": "GitHub Models（已退役，仅保留旧配置）",
+        "hint": "原开关和以下 GitHub Models 设置均不再生效，不会读取令牌或发起请求。"
       },
       "github_models_model": {
         "type": "string",

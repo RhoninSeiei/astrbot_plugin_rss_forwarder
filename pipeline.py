@@ -1,9 +1,7 @@
 import asyncio
 import json
-import os
 import re
 from html import unescape
-from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
@@ -19,7 +17,6 @@ from .config import DEFAULT_AGGREGATE_PROMPT, DEFAULT_DAILY_DIGEST_PROMPT, RSSCo
 class FeedPipeline:
     """处理层：负责在分发前对条目进行可选增强。"""
 
-    GITHUB_MODELS_ENDPOINT = "https://models.github.ai/inference/chat/completions"
     GOOGLE_TRANSLATE_ENDPOINT = "https://translation.googleapis.com/language/translate/v2"
     _TAG_RE = re.compile(r"<[^>]+>")
     _SPACE_RE = re.compile(r"\s+")
@@ -100,13 +97,13 @@ class FeedPipeline:
                 "preview": "",
             },
             "github": {
-                "enabled": bool(self._config.github_models_enabled),
+                "enabled": False,
                 "timeout_seconds": int(self._config.github_models_timeout_seconds),
                 "model": str(self._config.github_models_model),
                 "token_source": "",
                 "ok": False,
                 "latency_ms": 0,
-                "error": "",
+                "error": "retired",
                 "preview": "",
             },
         }
@@ -117,7 +114,6 @@ class FeedPipeline:
 
         provider_id = await self._resolve_provider_id(sample)
         report["llm"]["provider_id"] = provider_id
-        report["github"]["token_source"] = self._github_token_source()
 
         llm_fields: dict[str, str] = {}
         if self._config.llm_enabled:
@@ -131,7 +127,6 @@ class FeedPipeline:
                 report["llm"]["error"] = ""
                 report["selected_engine"] = "llm"
                 report["google"]["error"] = "skipped_after_llm_success"
-                report["github"]["error"] = "skipped_after_llm_success"
                 return report
             report["llm"]["error"] = llm_reason
         elif provider_id:
@@ -149,26 +144,10 @@ class FeedPipeline:
                 report["google"]["preview"] = self._compose_preview(google_fields)
                 report["google"]["error"] = ""
                 report["selected_engine"] = "google"
-                report["github"]["error"] = "skipped_after_google_success"
                 return report
             report["google"]["error"] = google_reason
         else:
             report["google"]["error"] = "google_disabled"
-
-        if self._config.github_models_enabled:
-            loop = asyncio.get_running_loop()
-            start = loop.time()
-            github_fields, github_reason = await self._try_github_models_translate_fields(source)
-            report["github"]["latency_ms"] = int((loop.time() - start) * 1000)
-            if github_fields:
-                report["github"]["ok"] = True
-                report["github"]["preview"] = self._compose_preview(github_fields)
-                report["github"]["error"] = ""
-                report["selected_engine"] = "github_models"
-            else:
-                report["github"]["error"] = github_reason
-        else:
-            report["github"]["error"] = "github_models_disabled"
 
         return report
 
@@ -205,7 +184,7 @@ class FeedPipeline:
                     "llm_reason": llm_reason,
                 }
 
-        if self._config.google_translate_enabled or self._config.github_models_enabled:
+        if self._config.google_translate_enabled:
             await self._translate_digest_titles(prepared_items)
         return {
             "content": self._build_daily_digest_fallback_text(prepared_items),
@@ -247,7 +226,7 @@ class FeedPipeline:
                 return parsed
 
         fallback_items = prepared_items
-        if self._translation_enabled():
+        if self._config.google_translate_enabled:
             fallback_items = await self._translate_aggregate_fallback_items(items, prepared_items)
         fallback = self._build_aggregate_fallback_payload(fallback_items)
         fallback["llm_reason"] = llm_reason
@@ -295,7 +274,7 @@ class FeedPipeline:
         source: dict[str, str],
     ) -> tuple[dict[str, str], str, str, str, str]:
         llm_reason = "llm_disabled"
-        github_reason = "github_models_disabled"
+        github_reason = "retired"
         google_reason = "google_disabled"
 
         if self._config.llm_enabled:
@@ -305,19 +284,14 @@ class FeedPipeline:
                     llm_fields,
                     "llm",
                     llm_reason,
-                    "skipped_after_llm_success",
+                    github_reason,
                     "skipped_after_llm_success",
                 )
 
         if self._config.google_translate_enabled:
             google_fields, google_reason = await self._try_google_translate_fields(source)
             if google_fields:
-                return google_fields, "google", llm_reason, "skipped_after_google_success", google_reason
-
-        if self._config.github_models_enabled:
-            github_fields, github_reason = await self._try_github_models_translate_fields(source)
-            if github_fields:
-                return github_fields, "github_models", llm_reason, github_reason, google_reason
+                return google_fields, "google", llm_reason, github_reason, google_reason
 
         return {}, "fallback", llm_reason, github_reason, google_reason
 
@@ -382,38 +356,6 @@ class FeedPipeline:
         if not text:
             return {}, reason
         return self._validate_translation(self._parse_llm_translation(text))
-
-    async def _try_github_models_translate_fields(
-        self,
-        source: dict[str, str],
-    ) -> tuple[dict[str, str], str]:
-        token = self._resolve_github_models_token()
-        if not token:
-            logger.warning(
-                "github_models_enabled=true but no GitHub token is available, skip github models"
-            )
-            return {}, "token_missing"
-
-        title = source.get("title", "")
-        summary = source.get("summary", "")
-        if not title and not summary:
-            return {}, "source_empty"
-
-        try:
-            translated = await asyncio.wait_for(
-                asyncio.to_thread(self._github_models_translate_blocking, source, token),
-                timeout=self._config.github_models_timeout_seconds,
-            )
-        except asyncio.TimeoutError:
-            logger.warning(
-                "github models translate timeout after %ss",
-                self._config.github_models_timeout_seconds,
-            )
-            return {}, "timeout"
-        except Exception as exc:
-            return {}, self._translation_error(exc)
-
-        return self._validate_translation(self._parse_llm_translation(translated))
 
     @staticmethod
     def _translation_error(exc: Exception) -> str:
@@ -500,53 +442,6 @@ class FeedPipeline:
             return [], "invalid_payload"
         return [t if isinstance(t, str) else "" for t in translated], "ok"
 
-    def _github_models_translate_blocking(
-        self,
-        source: dict[str, str],
-        token: str,
-    ) -> str:
-        prompt = self._build_prompt(source)
-        body = json.dumps(
-            {
-                "model": self._config.github_models_model,
-                "messages": [{"role": "user", "content": prompt}],
-                "response_format": {"type": "json_object"},
-            }
-        ).encode("utf-8")
-
-        req = Request(
-            url=self.GITHUB_MODELS_ENDPOINT,
-            data=body,
-            headers={
-                "Accept": "application/vnd.github+json",
-                "Authorization": f"Bearer {token}",
-                "X-GitHub-Api-Version": "2022-11-28",
-                "Content-Type": "application/json",
-                "User-Agent": "astrbot_plugin_rss_forwarder/0.5.0 (+https://github.com/RhoninSeiei/astrbot_plugin_rss_forwarder)",
-            },
-            method="POST",
-        )
-
-        opener = self._build_github_models_opener()
-        timeout = self._config.github_models_timeout_seconds
-        try:
-            with opener.open(req, timeout=timeout) as resp:  # noqa: S310
-                raw = resp.read().decode("utf-8", errors="ignore")
-        except HTTPError as exc:
-            exc.close()
-            raise RuntimeError(f"github models http error {exc.code}") from exc
-        except URLError as exc:
-            raise RuntimeError(f"github models network error: {exc}") from exc
-
-        data = json.loads(raw)
-        choices = data.get("choices") or []
-        if not isinstance(choices, list) or not choices:
-            return ""
-
-        message = choices[0].get("message") or {}
-        content = message.get("content", "")
-        return str(content or "").strip()
-
     def _google_translate_batch_blocking(self, texts: list[str]) -> list[str]:
         payload: list[tuple[str, str]] = []
         for text in texts:
@@ -603,13 +498,6 @@ class FeedPipeline:
         return self._build_proxy_opener(
             self._config.google_translate_proxy_mode,
             self._config.google_translate_proxy_url,
-        )
-
-    def _build_github_models_opener(self):
-        return self._build_proxy_opener(
-            self._config.github_models_proxy_mode,
-            self._config.github_models_proxy_url,
-            target="github",
         )
 
     def _build_proxy_opener(self, mode: str, proxy_url: str, *, target="generic"):
@@ -674,17 +562,12 @@ class FeedPipeline:
             selected_engine = "fallback"
             llm_reason = "skipped_for_aggregate_fallback"
             google_reason = "google_disabled"
-            github_reason = "github_models_disabled"
+            github_reason = "retired"
 
             if self._config.google_translate_enabled:
                 translated, google_reason = await self._try_google_translate_fields(source)
                 if translated:
                     selected_engine = "google"
-
-            if not translated and self._config.github_models_enabled:
-                translated, github_reason = await self._try_github_models_translate_fields(source)
-                if translated:
-                    selected_engine = "github_models"
 
             if not translated:
                 translated = self._build_fallback_fields(source)
@@ -1070,8 +953,7 @@ class FeedPipeline:
 
     async def _translate_digest_titles(self, items: list[dict[str, str]]) -> None:
         """Translate only the titles used by the local numbered digest, never rerun the main LLM."""
-        google = self._config.google_translate_enabled
-        chinese = not google or self._google_targets_chinese()
+        chinese = self._google_targets_chinese()
         pending = {
             i for i, item in enumerate(items)
             if not chinese or not self._HAN_RE.search(item["title"]) or self._looks_foreign(item["title"])
@@ -1095,27 +977,11 @@ class FeedPipeline:
                     items[index]["title"] = value
                     pending.remove(index)
 
-        async def github_titles() -> None:
-            for index in sorted(pending):
-                title = items[index]["title"]
-                fields, reason = await self._try_github_models_translate_fields({"title": title, "summary": ""})
-                if fields:
-                    items[index]["title"] = fields["title"]
-                    pending.remove(index)
-                elif reason in {"timeout", "token_missing", "http:401", "http:403", "http:429"}:
-                    logger.warning("digest github translation stopped: %s", reason)
-                    break
-
-        # Each channel has one deadline for the whole digest, not a timeout per news item.
-        for enabled, translate, timeout in (
-            (google, google_titles, self._config.google_translate_timeout_seconds),
-            (self._config.github_models_enabled, github_titles, self._config.github_models_timeout_seconds),
-        ):
-            if enabled and pending:
-                try:
-                    await asyncio.wait_for(translate(), timeout=timeout)
-                except asyncio.TimeoutError:
-                    logger.warning("digest translation timed out: %s", translate.__name__)
+        # One deadline for the whole digest, not a timeout per news item.
+        try:
+            await asyncio.wait_for(google_titles(), timeout=self._config.google_translate_timeout_seconds)
+        except asyncio.TimeoutError:
+            logger.warning("digest google translation timed out")
         logger.info("digest fallback translation titles=%s untranslated=%s", total, len(pending))
 
     @staticmethod
@@ -1132,44 +998,6 @@ class FeedPipeline:
         stripped = cls._strip_code_fence(text)
         lines = [line.strip() for line in stripped.splitlines() if line.strip()]
         return "\n".join(lines)
-
-    @staticmethod
-    def _astrbot_data_dir() -> Path:
-        try:
-            from astrbot.core.utils.astrbot_path import get_astrbot_data_path
-
-            return Path(get_astrbot_data_path())
-        except Exception:
-            return Path("data")
-
-    def _resolve_github_models_token_path(self) -> Path:
-        configured = str(self._config.github_models_token_file or "").strip() or "github.token"
-        path = Path(configured)
-        if path.is_absolute():
-            return path
-        return self._astrbot_data_dir() / path
-
-    def _resolve_github_models_token(self) -> str:
-        env_token = str(
-            os.getenv("ASTRBOT_GITHUB_TOKEN") or os.getenv("GITHUB_TOKEN") or os.getenv("GH_TOKEN") or ""
-        ).strip()
-        if env_token:
-            return env_token
-
-        token_path = self._resolve_github_models_token_path()
-        try:
-            return token_path.read_text(encoding="utf-8").strip()
-        except (OSError, UnicodeError):
-            return ""
-
-    def _github_token_source(self) -> str:
-        if str(os.getenv("ASTRBOT_GITHUB_TOKEN") or "").strip():
-            return "env:ASTRBOT_GITHUB_TOKEN"
-        if str(os.getenv("GITHUB_TOKEN") or "").strip():
-            return "env:GITHUB_TOKEN"
-        if str(os.getenv("GH_TOKEN") or "").strip():
-            return "env:GH_TOKEN"
-        return str(self._resolve_github_models_token_path())
 
     async def _resolve_provider_id(self, entry: dict[str, Any]) -> str:
         provider_id = str(self._config.llm_provider_id or "").strip()
@@ -1206,13 +1034,7 @@ class FeedPipeline:
         return merged[: self._config.max_input_chars]
 
     def _translation_enabled(self) -> bool:
-        return any(
-            [
-                self._config.llm_enabled,
-                self._config.github_models_enabled,
-                self._config.google_translate_enabled,
-            ]
-        )
+        return self._config.llm_enabled or self._config.google_translate_enabled
 
     @staticmethod
     def _build_fallback_fields(source: dict[str, str]) -> dict[str, str]:
