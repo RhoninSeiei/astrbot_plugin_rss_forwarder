@@ -6,7 +6,7 @@ import time
 from contextlib import suppress
 from copy import copy, deepcopy
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo

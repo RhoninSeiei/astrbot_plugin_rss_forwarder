@@ -5,6 +5,7 @@ import sys
 import types
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 astrbot_module = types.ModuleType("astrbot")
 astrbot_api_module = types.ModuleType("astrbot.api")
@@ -13,10 +14,8 @@ astrbot_api_module.logger = types.SimpleNamespace(
     warning=lambda *a, **k: None,
     error=lambda *a, **k: None,
 )
-sys.modules.setdefault("astrbot", astrbot_module)
-sys.modules["astrbot.api"] = astrbot_api_module
-
-from config import ConfigValidationError, RSSConfig
+with patch.dict(sys.modules, {"astrbot": astrbot_module, "astrbot.api": astrbot_api_module}):
+    from config import ConfigValidationError, RSSConfig
 
 
 def _minimal_runtime_conf():
