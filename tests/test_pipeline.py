@@ -1,9 +1,14 @@
 import asyncio
+import json
 import sys
 import types
 import unittest
+from io import BytesIO
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
+from unittest.mock import AsyncMock, Mock
+from urllib.error import HTTPError
+from urllib.parse import parse_qs
 
 
 astrbot_module = types.ModuleType("astrbot")
@@ -53,6 +58,221 @@ class _DummyContext:
 
     async def get_current_chat_provider_id(self, umo):
         return "umo-provider"
+
+
+class TranslationRecoveryTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.ctx = _DummyContext()
+        self.ctx.llm_generate = AsyncMock(side_effect=RuntimeError("offline"))
+        self.config = RSSConfig(
+            feeds=[], targets=[], jobs=[], llm_enabled=True, llm_provider_id="configured",
+            google_translate_enabled=True, google_translate_api_key="fixture",
+            github_models_enabled=True,
+        )
+        self.pipe = FeedPipeline(self.ctx, self.config)
+        self.entry = {"title": "New GPUs released", "summary": "Two graphics cards are now available."}
+        self.google = self.pipe._google_translate_batch_blocking = Mock(
+            return_value=["新显卡发布", "两款显卡现已上市。"],
+        )
+        self.pipe._resolve_github_models_token = Mock(return_value="fixture")
+        self.github = self.pipe._github_models_translate_blocking = Mock(
+            return_value='{"title":"显卡新品上市","summary":"两款产品已开售。"}',
+        )
+
+    async def test_untranslated_json_and_non_text_fields_reach_google_in_diagnostics_and_delivery(self):
+        for result in (
+            self.entry,
+            {"title": "新显卡发布", "summary": self.entry["summary"]},
+            {"title": ["中文"], "summary": {"text": "正文"}},
+            {"title": "新製品が登場", "summary": "二つの製品が発売されました。"},
+        ):
+            with self.subTest(result=result):
+                self.ctx.llm_generate = AsyncMock(return_value=json.dumps(result))
+                report = await self.pipe.diagnose_translation(self.entry)
+                self.assertEqual(report["selected_engine"], "google")
+                self.assertFalse(report["llm"]["ok"])
+                item = await self.pipe.process(self.entry)
+                self.assertEqual(item["title"], "新显卡发布")
+                self.assertEqual(item["_source_summary"], self.entry["summary"])
+        self.github.assert_not_called()
+
+    async def test_synchronous_provider_failure_and_google_echo_continue_to_github(self):
+        self.ctx.llm_generate = Mock(side_effect=RuntimeError("provider rejected request"))
+        self.google.return_value = list(self.entry.values())
+        item = await self.pipe.process(self.entry)
+        self.assertEqual(item["title"], "显卡新品上市")
+        self.google.assert_called_once()
+        self.github.assert_called_once()
+
+    async def test_explicit_non_chinese_google_target_and_brands_are_preserved(self):
+        self.config.google_translate_target_lang = "en"
+        self.google.return_value = list(self.entry.values())
+        item = await self.pipe.process({"title": "显卡发布", "summary": "两款产品已上市。"})
+        self.assertEqual(item["title"], self.entry["title"])
+        self.github.assert_not_called()
+        self.ctx.llm_generate = AsyncMock(return_value='{"title":"RTX 5090","summary":"新显卡发布。"}')
+        item = await self.pipe.process(self.entry)
+        self.assertEqual(item["title"], "RTX 5090")
+        self.google.assert_called_once()
+
+    async def test_all_failed_keep_clean_source_and_never_claim_github_success(self):
+        self.google.side_effect = TimeoutError
+        self.github.return_value = json.dumps(self.entry)
+        report = await self.pipe.diagnose_translation(self.entry)
+        self.assertEqual(report["selected_engine"], "fallback")
+        self.assertEqual(report["github"]["error"], "untranslated")
+        item = await self.pipe.process(dict(self.entry, title="<b>New GPUs released</b>"))
+        self.assertEqual(item["title"], self.entry["title"])
+        self.assertEqual(item["summary"], self.entry["summary"])
+
+    async def test_cancelled_task_never_starts_backups(self):
+        self.ctx.llm_generate = AsyncMock(side_effect=asyncio.CancelledError)
+        with self.assertRaises(asyncio.CancelledError):
+            await self.pipe.process(self.entry)
+        self.google.assert_not_called()
+        self.github.assert_not_called()
+
+    async def test_aggregate_english_json_preserves_image_and_uses_backup_once(self):
+        self.ctx.llm_generate = AsyncMock(return_value=json.dumps({
+            "title": "显卡新闻", "sections": [dict(self.entry, item_indices=[1], image_index=1)],
+        }))
+        item = dict(self.entry, image_url="https://example.invalid/news.png")
+        result = await self.pipe.build_aggregate_content({}, [item])
+        self.assertEqual(result["sections"][0]["title"], "新显卡发布")
+        self.assertEqual(result["sections"][0]["image_url"], item["image_url"])
+        self.assertEqual(result["llm_reason"], "untranslated")
+        self.ctx.llm_generate.assert_awaited_once()
+        self.google.assert_called_once()
+        self.github.assert_not_called()
+
+    async def test_mixed_aggregate_only_translates_failed_section_and_keeps_grouping(self):
+        self.ctx.llm_generate = AsyncMock(return_value=json.dumps({
+            "title": "硬件快讯",
+            "sections": [
+                {"title": "处理器发布", "summary": "两家媒体报道了同一事件。", "item_indices": [1, 2]},
+                dict(self.entry, item_indices=[3], image_index=3),
+            ],
+        }))
+        result = await self.pipe.build_aggregate_content({}, [
+            {"title": "First CPU source"}, {"title": "Second CPU source"},
+            dict(self.entry, image_url="https://example.invalid/3.jpg"),
+        ])
+        self.google.assert_called_once_with(list(self.entry.values()))
+        self.assertEqual(result["title"], "硬件快讯")
+        self.assertEqual(result["sections"][0]["item_indices"], [1, 2])
+        self.assertEqual(result["sections"][1]["image_url"], "https://example.invalid/3.jpg")
+        self.assertIn("新显卡发布", result["content"])
+        self.assertNotIn("New GPUs released", result["content"])
+
+    async def test_google_http_failure_falls_back_through_real_github_response_parser(self):
+        pipe = FeedPipeline(self.ctx, self.config)
+        pipe._resolve_github_models_token = Mock(return_value="fixture")
+        pipe._build_google_opener = Mock()
+        pipe._build_google_opener.return_value.open.side_effect = HTTPError(
+            "https://example.invalid/", 429, "rate limited", {}, BytesIO(b"private"),
+        )
+        pipe._build_github_models_opener = Mock()
+        response = {"choices": [{"message": {"content": self.github.return_value}}]}
+        pipe._build_github_models_opener.return_value.open.return_value = BytesIO(json.dumps(response).encode())
+        report = await pipe.diagnose_translation(self.entry)
+        self.assertEqual(report["google"]["error"], "http:429")
+        self.assertEqual(report["selected_engine"], "github_models")
+        self.assertIn("显卡新品上市", report["github"]["preview"])
+        self.assertNotIn("private", str(report))
+
+    async def test_missing_google_row_does_not_shift_digest_titles(self):
+        pipe = FeedPipeline(self.ctx, self.config)
+        pipe._resolve_github_models_token = Mock(return_value="fixture")
+        pipe._github_models_translate_blocking = self.github
+        pipe._build_google_opener = Mock()
+        response = {"data": {"translations": [{"translatedText": "第一条"}, {}, {"translatedText": "第三条"}]}}
+        opener = pipe._build_google_opener.return_value
+        opener.open.return_value = BytesIO(json.dumps(response).encode())
+        items = [{"title": title, "source": "A"} for title in ("First", "Second", "Third")]
+        result = await pipe.build_daily_digest_content({}, items)
+        self.assertEqual(parse_qs(opener.open.call_args.args[0].data.decode())["q"], ["First", "Second", "Third"])
+        self.assertEqual(result["content"], "1. [A] 第一条\n2. [A] 显卡新品上市\n3. [A] 第三条")
+        self.github.assert_called_once()
+        self.assertEqual(self.github.call_args.args[0]["title"], "Second")
+
+    async def test_digest_timeout_preserves_completed_titles_and_original_for_remainder(self):
+        self.config.google_translate_enabled = False
+        self.config.github_models_timeout_seconds = 0.05
+
+        async def delayed(source):
+            if source["title"] == "First":
+                return {"title": "第一条"}, "ok"
+            await asyncio.Event().wait()
+
+        self.pipe._try_github_models_translate_fields = delayed
+        items = [{"title": title, "source": "A"} for title in ("First", "Second", "Third")]
+        result = await asyncio.wait_for(self.pipe.build_daily_digest_content({}, items), 1)
+        self.assertEqual(result["content"], "1. [A] 第一条\n2. [A] Second\n3. [A] Third")
+
+    async def test_error_role_never_publishes_provider_body(self):
+        self.ctx.llm_generate = AsyncMock(return_value=types.SimpleNamespace(
+            role="err", completion_text="供应商错误：private",
+        ))
+        self.google.return_value = ["新显卡发布"]
+        result = await self.pipe.build_daily_digest_content({}, [dict(self.entry, source="A")])
+        self.assertEqual(result["content"], "1. [A] 新显卡发布")
+        self.assertEqual(result["llm_reason"], "invalid_payload")
+
+    async def test_chinese_source_label_does_not_hide_an_english_digest(self):
+        self.ctx.llm_generate = AsyncMock(return_value="1. [硬件新闻] New GPUs released")
+        self.google.return_value = ["新显卡发布"]
+        result = await self.pipe.build_daily_digest_content({}, [dict(self.entry, source="硬件新闻")])
+        self.assertEqual(result["content"], "1. [硬件新闻] 新显卡发布")
+        self.assertEqual(result["llm_reason"], "untranslated")
+
+    async def test_empty_or_error_response_and_summary_only_reach_google(self):
+        self.google.return_value = ["两款显卡现已上市。"]
+        self.ctx.llm_generate = AsyncMock(return_value={"error": "offline", "text": self.github.return_value})
+        result = await self.pipe.process({"summary": self.entry["summary"]})
+        self.assertNotIn("title", result)
+        self.assertEqual(result["summary"], "两款显卡现已上市。")
+        self.google.assert_called_once_with([self.entry["summary"]])
+        self.github.assert_not_called()
+
+    async def test_chinese_summary_can_include_a_japanese_product_name(self):
+        self.ctx.llm_generate = AsyncMock(return_value=json.dumps({
+            "title": "游戏新品发布", "summary": "新作《テスト》将于下周登陆多个平台。",
+        }))
+        item = await self.pipe.process(self.entry)
+        self.assertEqual(item["title"], "游戏新品发布")
+        self.google.assert_not_called()
+
+    async def test_digest_batches_foreign_titles_and_only_recovers_untranslated_rows(self):
+        self.google.return_value = ["新显卡发布", "More graphics cards arrive"]
+        items = [
+            dict(self.entry, feed_title="A"),
+            {"title": "硬件更新", "feed_title": "B"},
+            {"title": "More graphics cards arrive", "feed_title": "C"},
+        ]
+        result = await self.pipe.build_daily_digest_content({}, items)
+        self.google.assert_called_once_with([self.entry["title"], items[2]["title"]])
+        self.github.assert_called_once()
+        self.assertEqual(self.github.call_args.args[0]["title"], items[2]["title"])
+        self.assertEqual(result["content"], "1. [A] 新显卡发布\n2. [B] 硬件更新\n3. [C] 显卡新品上市")
+        self.assertEqual(result["engine"], "fallback")
+        self.ctx.llm_generate.assert_awaited_once()
+        self.assertEqual(items[0]["title"], "New GPUs released")
+
+    async def test_empty_response_object_and_foreign_digest_are_not_deliverable_text(self):
+        self.google.side_effect = RuntimeError("unavailable")
+        for response in (types.SimpleNamespace(completion_text=""), "1. Two new GPUs released"):
+            with self.subTest(response=response):
+                self.ctx.llm_generate = AsyncMock(return_value=response)
+                result = await self.pipe.build_daily_digest_content({}, [dict(self.entry, source="A")])
+                self.assertEqual(result["content"], "1. [A] 显卡新品上市")
+
+    async def test_custom_english_digest_remains_valid(self):
+        self.ctx.llm_generate = AsyncMock(return_value="1. New GPUs released")
+        result = await self.pipe.build_daily_digest_content(
+            {"prompt_template": "Write an English bulletin: {items}"}, [self.entry],
+        )
+        self.assertEqual(result["engine"], "llm")
+        self.google.assert_not_called()
 
 
 class PipelineTests(unittest.IsolatedAsyncioTestCase):

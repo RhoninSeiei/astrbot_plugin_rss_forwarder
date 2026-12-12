@@ -23,6 +23,8 @@ class FeedPipeline:
     GOOGLE_TRANSLATE_ENDPOINT = "https://translation.googleapis.com/language/translate/v2"
     _TAG_RE = re.compile(r"<[^>]+>")
     _SPACE_RE = re.compile(r"\s+")
+    _HAN_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
+    _KANA_RE = re.compile(r"[\u3041-\u3096\u30a1-\u30fa\uff66-\uff9f]")
 
     def __init__(self, context, config: RSSConfig) -> None:
         self.context = context
@@ -203,6 +205,8 @@ class FeedPipeline:
                     "llm_reason": llm_reason,
                 }
 
+        if self._config.google_translate_enabled or self._config.github_models_enabled:
+            await self._translate_digest_titles(prepared_items)
         return {
             "content": self._build_daily_digest_fallback_text(prepared_items),
             "engine": "fallback",
@@ -260,31 +264,30 @@ class FeedPipeline:
         if not provider_id:
             return None, "provider_missing"
 
-        prompt = self._build_aggregate_prompt(job, items)
-        llm_kwargs: dict[str, Any] = {
-            "chat_provider_id": provider_id,
-            "prompt": prompt,
-        }
-        profile = str(self._config.llm_profile or "").strip()
-        if profile:
-            llm_kwargs["profile"] = profile
-        llm_kwargs.update(self._build_llm_proxy_kwargs())
-
-        llm_call = self.context.llm_generate(**llm_kwargs)
-        try:
-            result = await asyncio.wait_for(
-                llm_call,
-                timeout=self._aggregate_llm_timeout_seconds(job),
-            )
-        except asyncio.TimeoutError:
-            return None, "timeout"
-        except Exception as exc:
-            return None, f"exception:{type(exc).__name__}"
-
-        parsed = self._parse_aggregate_result(self._extract_generated_text(result), items)
+        text, reason = await self._generate_text(
+            provider_id, self._build_aggregate_prompt(job, items), self._aggregate_llm_timeout_seconds(job),
+        )
+        if not text:
+            return None, reason
+        parsed = self._parse_aggregate_result(text, items)
         if not parsed:
             return None, "invalid_payload"
-        return parsed, "ok"
+        if not self._expects_chinese(job.get("aggregate_prompt_template")):
+            return parsed, "ok"
+
+        sections = parsed["sections"]
+        untranslated = [section for section in sections if self._untranslated_fields(section)]
+        if len(untranslated) == len(sections):
+            return None, "untranslated"
+        if untranslated:
+            # Preserve usable sections, including model-merged indices and their chosen images.
+            recovered = await self._translate_aggregate_fallback_items(untranslated, untranslated)
+            for section, replacement in zip(untranslated, recovered):
+                section.update(replacement)
+            parsed["content"] = self._build_aggregate_content_text(sections)
+        if self._looks_foreign(parsed["title"]):
+            parsed["title"] = self._build_aggregate_title_from_sections(sections)
+        return parsed, "partial_translation" if untranslated else "ok"
 
     async def _translate_fields(
         self,
@@ -328,7 +331,23 @@ class FeedPipeline:
         if not provider_id:
             return "", "provider_missing"
 
-        prompt = self._build_daily_digest_prompt(digest, items)
+        text, reason = await self._generate_text(
+            provider_id, self._build_daily_digest_prompt(digest, items),
+            self._daily_digest_llm_timeout_seconds(digest),
+        )
+        if not text:
+            return "", reason
+        generated_text = self._sanitize_daily_digest_text(text)
+        if not generated_text:
+            return "", "invalid_payload"
+        if self._expects_chinese(digest.get("prompt_template")):
+            # A Chinese feed name in a numbered source label is not a translation.
+            body = re.sub(r"(?m)^\s*(?:\d+[.、)]\s*)?\[[^\]\n]*\]\s*", "", generated_text)
+            if not self._HAN_RE.search(body) or self._looks_foreign(body):
+                return "", "untranslated"
+        return generated_text, "ok"
+
+    async def _generate_text(self, provider_id: str, prompt: str, timeout: float) -> tuple[str, str]:
         llm_kwargs: dict[str, Any] = {
             "chat_provider_id": provider_id,
             "prompt": prompt,
@@ -338,19 +357,14 @@ class FeedPipeline:
             llm_kwargs["profile"] = profile
         llm_kwargs.update(self._build_llm_proxy_kwargs())
 
-        llm_call = self.context.llm_generate(**llm_kwargs)
-        timeout_seconds = self._daily_digest_llm_timeout_seconds(digest)
         try:
-            result = await asyncio.wait_for(llm_call, timeout=timeout_seconds)
+            result = await asyncio.wait_for(self.context.llm_generate(**llm_kwargs), timeout=timeout)
+            text = self._extract_generated_text(result)
         except asyncio.TimeoutError:
             return "", "timeout"
         except Exception as exc:
             return "", f"exception:{type(exc).__name__}"
-
-        generated_text = self._sanitize_daily_digest_text(self._extract_generated_text(result))
-        if not generated_text:
-            return "", "invalid_payload"
-        return generated_text, "ok"
+        return (text, "ok") if text else ("", "invalid_payload")
 
     async def _try_llm_translate_fields(
         self,
@@ -362,42 +376,12 @@ class FeedPipeline:
             logger.warning("llm enabled but no available provider id, skip llm enrich")
             return {}, "provider_missing"
 
-        prompt = self._build_prompt(source)
-        llm_kwargs: dict[str, Any] = {
-            "chat_provider_id": provider_id,
-            "prompt": prompt,
-        }
-        profile = str(self._config.llm_profile or "").strip()
-        if profile:
-            llm_kwargs["profile"] = profile
-
-        llm_kwargs.update(self._build_llm_proxy_kwargs())
-
-        llm_call = self.context.llm_generate(**llm_kwargs)
-        try:
-            result = await asyncio.wait_for(llm_call, timeout=self._config.llm_timeout_seconds)
-        except asyncio.TimeoutError:
-            logger.warning(
-                "pipeline llm enrich timeout after %ss, fallback to next translator",
-                self._config.llm_timeout_seconds,
-            )
-            return {}, "timeout"
-        except Exception as exc:
-            logger.warning("pipeline llm enrich failed, fallback to next translator: %s", exc)
-            return {}, f"exception:{type(exc).__name__}"
-
-        generated_text = self._extract_generated_text(result)
-        parsed = self._parse_llm_translation(generated_text)
-        if not parsed:
-            logger.warning("pipeline llm enrich returned non-json/invalid payload")
-            return {}, "invalid_payload"
-
-        title = self._sanitize_text(str(parsed.get("title", "") or ""))
-        summary = self._sanitize_text(str(parsed.get("summary", "") or ""))
-        if not title or not summary:
-            return {}, "empty_fields"
-
-        return {"title": title, "summary": summary}, "ok"
+        text, reason = await self._generate_text(
+            provider_id, self._build_prompt(source), self._config.llm_timeout_seconds,
+        )
+        if not text:
+            return {}, reason
+        return self._validate_translation(self._parse_llm_translation(text))
 
     async def _try_github_models_translate_fields(
         self,
@@ -412,7 +396,7 @@ class FeedPipeline:
 
         title = source.get("title", "")
         summary = source.get("summary", "")
-        if not title or not summary:
+        if not title and not summary:
             return {}, "source_empty"
 
         try:
@@ -427,55 +411,94 @@ class FeedPipeline:
             )
             return {}, "timeout"
         except Exception as exc:
-            logger.warning("github models translate failed: %s", exc)
-            return {}, f"exception:{type(exc).__name__}"
+            return {}, self._translation_error(exc)
 
-        parsed = self._parse_llm_translation(translated)
-        if not parsed:
+        return self._validate_translation(self._parse_llm_translation(translated))
+
+    @staticmethod
+    def _translation_error(exc: Exception) -> str:
+        cause = exc.__cause__ or exc
+        if isinstance(cause, HTTPError):
+            return f"http:{cause.code}"
+        return f"exception:{type(cause).__name__}"
+
+    @staticmethod
+    def _expects_chinese(template: str | None) -> bool:
+        # Custom prompts may deliberately request a different language.
+        return not template or not template.strip() or "中文" in template
+
+    @classmethod
+    def _looks_foreign(cls, text: str) -> bool:
+        if cls._KANA_RE.search(text):
+            # Quoted game/product names can retain their original spelling.
+            prose = re.sub(r"《[^》\n]*》|「[^」\n]*」", "", text)
+            if cls._KANA_RE.search(prose) or not cls._HAN_RE.search(prose):
+                return True
+        if cls._HAN_RE.search(text):
+            return False
+        # A product name such as "RTX 5090" can accompany valid Chinese prose.
+        return sum(not word.isupper() for word in re.findall(r"[a-zA-Z]+", text)) >= 2 or bool(
+            re.search(r"[\u0400-\u04ff\uac00-\ud7af]", text)
+        )
+
+    @classmethod
+    def _untranslated_fields(cls, fields: dict[str, str]) -> bool:
+        title, summary = fields["title"], fields["summary"]
+        return (
+            not cls._HAN_RE.search(title + summary)
+            or cls._looks_foreign(title)
+            or cls._looks_foreign(summary)
+        )
+
+    @classmethod
+    def _validate_translation(
+        cls, parsed: dict[str, str] | None, *, expect_chinese: bool = True,
+    ) -> tuple[dict[str, str], str]:
+        if not parsed or not all(isinstance(parsed.get(key), str) for key in ("title", "summary")):
             return {}, "invalid_payload"
-
-        title_cn = self._sanitize_text(str(parsed.get("title", "") or ""))
-        summary_cn = self._sanitize_text(str(parsed.get("summary", "") or ""))
-        if not title_cn or not summary_cn:
+        fields = {key: cls._sanitize_text(parsed[key]) for key in ("title", "summary")}
+        if not all(fields.values()):
             return {}, "empty_fields"
+        if expect_chinese and cls._untranslated_fields(fields):
+            return {}, "untranslated"
+        return fields, "ok"
 
-        return {"title": title_cn, "summary": summary_cn}, "ok"
+    def _google_targets_chinese(self) -> bool:
+        return self._config.google_translate_target_lang.lower().replace("_", "-").split("-")[0] == "zh"
 
     async def _try_google_translate_fields(self, source: dict[str, str]) -> tuple[dict[str, str], str]:
+        title, summary = source.get("title", ""), source.get("summary", "")
+        if not title and not summary:
+            return {}, "source_empty"
+        texts = [title, summary] if title and summary and title != summary else [title or summary]
+        translated, reason = await self._google_texts(texts)
+        if not translated:
+            return {}, reason
+        fields, reason = self._validate_translation(
+            {"title": translated[0], "summary": translated[-1]},
+            expect_chinese=self._google_targets_chinese(),
+        )
+        if not title:
+            fields.pop("title", None)
+        return fields, reason
+
+    async def _google_texts(self, texts: list[str]) -> tuple[list[str], str]:
         api_key = str(self._config.google_translate_api_key or "").strip()
         if not api_key:
-            logger.warning("google_translate_enabled=true but api key is empty, skip google translate")
-            return {}, "api_key_missing"
-
-        title = source.get("title", "")
-        summary = source.get("summary", "")
-        if not title or not summary:
-            return {}, "source_empty"
+            return [], "api_key_missing"
 
         try:
             translated = await asyncio.wait_for(
-                asyncio.to_thread(self._google_translate_batch_blocking, [title, summary]),
+                asyncio.to_thread(self._google_translate_batch_blocking, texts),
                 timeout=self._config.google_translate_timeout_seconds,
             )
         except asyncio.TimeoutError:
-            logger.warning(
-                "google translate timeout after %ss",
-                self._config.google_translate_timeout_seconds,
-            )
-            return {}, "timeout"
+            return [], "timeout"
         except Exception as exc:
-            logger.warning("google translate failed: %s", exc)
-            return {}, f"exception:{type(exc).__name__}"
-
-        if len(translated) < 2:
-            return {}, "empty_result"
-
-        title_cn = self._sanitize_text(translated[0])
-        summary_cn = self._sanitize_text(translated[1])
-        if not title_cn or not summary_cn:
-            return {}, "empty_fields"
-
-        return {"title": title_cn, "summary": summary_cn}, "ok"
+            return [], self._translation_error(exc)
+        if not isinstance(translated, list) or len(translated) != len(texts):
+            return [], "invalid_payload"
+        return [t if isinstance(t, str) else "" for t in translated], "ok"
 
     def _github_models_translate_blocking(
         self,
@@ -510,12 +533,8 @@ class FeedPipeline:
             with opener.open(req, timeout=timeout) as resp:  # noqa: S310
                 raw = resp.read().decode("utf-8", errors="ignore")
         except HTTPError as exc:
-            detail = ""
-            try:
-                detail = exc.read().decode("utf-8", errors="ignore")
-            except Exception:
-                detail = str(exc)
-            raise RuntimeError(f"github models http error {exc.code}: {detail}") from exc
+            exc.close()
+            raise RuntimeError(f"github models http error {exc.code}") from exc
         except URLError as exc:
             raise RuntimeError(f"github models network error: {exc}") from exc
 
@@ -559,12 +578,8 @@ class FeedPipeline:
             with opener.open(req, timeout=timeout) as resp:  # noqa: S310
                 raw = resp.read().decode("utf-8", errors="ignore")
         except HTTPError as exc:
-            detail = ""
-            try:
-                detail = exc.read().decode("utf-8", errors="ignore")
-            except Exception:
-                detail = str(exc)
-            raise RuntimeError(f"google translate http error {exc.code}: {detail}") from exc
+            exc.close()
+            raise RuntimeError(f"google translate http error {exc.code}") from exc
         except URLError as exc:
             raise RuntimeError(f"google translate network error: {exc}") from exc
 
@@ -579,9 +594,9 @@ class FeedPipeline:
 
         output: list[str] = []
         for item in translations:
-            text = str((item or {}).get("translatedText", "")).strip()
-            if text:
-                output.append(unescape(text))
+            # Keep empty slots: dropping one would associate later titles with the wrong news.
+            text = item.get("translatedText") if isinstance(item, dict) else None
+            output.append(text if isinstance(text, str) else "")
         return output
 
     def _build_google_opener(self):
@@ -748,7 +763,8 @@ class FeedPipeline:
         if not isinstance(data, dict):
             return None
 
-        title = self._sanitize_text(str(data.get("title", "") or ""))
+        raw_title = data.get("title")
+        title = self._sanitize_text(raw_title) if isinstance(raw_title, str) else ""
         sections_raw = data.get("sections")
         if not isinstance(sections_raw, list):
             return None
@@ -756,8 +772,10 @@ class FeedPipeline:
         for section_raw in sections_raw:
             if not isinstance(section_raw, dict):
                 continue
-            section_title = self._sanitize_text(str(section_raw.get("title", "") or ""))
-            summary = self._sanitize_text(str(section_raw.get("summary", "") or ""))
+            if any(not isinstance(section_raw.get(key, ""), str) for key in ("title", "summary")):
+                return None
+            section_title = self._sanitize_text(section_raw.get("title", ""))
+            summary = self._sanitize_text(section_raw.get("summary", ""))
             indices = self._aggregate_item_indices(section_raw.get("item_indices"), max_index=len(items))
             image_index = self._aggregate_image_index(section_raw.get("image_index"), indices)
             image_url = self._image_url_for_index(items, image_index)
@@ -1050,6 +1068,56 @@ class FeedPipeline:
             )
         return prepared
 
+    async def _translate_digest_titles(self, items: list[dict[str, str]]) -> None:
+        """Translate only the titles used by the local numbered digest, never rerun the main LLM."""
+        google = self._config.google_translate_enabled
+        chinese = not google or self._google_targets_chinese()
+        pending = {
+            i for i, item in enumerate(items)
+            if not chinese or not self._HAN_RE.search(item["title"]) or self._looks_foreign(item["title"])
+        }
+        if not pending:
+            return
+        total = len(pending)
+
+        async def google_titles() -> None:
+            indices = sorted(pending)
+            for start in range(0, len(indices), 64):
+                batch = indices[start : start + 64]
+                values, reason = await self._google_texts([items[i]["title"] for i in batch])
+                if reason != "ok":
+                    logger.warning("digest google translation failed: %s", reason)
+                    break
+                for index, text in zip(batch, values):
+                    value = self._sanitize_text(text)
+                    if not value or (chinese and (not self._HAN_RE.search(value) or self._looks_foreign(value))):
+                        continue
+                    items[index]["title"] = value
+                    pending.remove(index)
+
+        async def github_titles() -> None:
+            for index in sorted(pending):
+                title = items[index]["title"]
+                fields, reason = await self._try_github_models_translate_fields({"title": title, "summary": ""})
+                if fields:
+                    items[index]["title"] = fields["title"]
+                    pending.remove(index)
+                elif reason in {"timeout", "token_missing", "http:401", "http:403", "http:429"}:
+                    logger.warning("digest github translation stopped: %s", reason)
+                    break
+
+        # Each channel has one deadline for the whole digest, not a timeout per news item.
+        for enabled, translate, timeout in (
+            (google, google_titles, self._config.google_translate_timeout_seconds),
+            (self._config.github_models_enabled, github_titles, self._config.github_models_timeout_seconds),
+        ):
+            if enabled and pending:
+                try:
+                    await asyncio.wait_for(translate(), timeout=timeout)
+                except asyncio.TimeoutError:
+                    logger.warning("digest translation timed out: %s", translate.__name__)
+        logger.info("digest fallback translation titles=%s untranslated=%s", total, len(pending))
+
     @staticmethod
     def _build_daily_digest_fallback_text(items: list[dict[str, str]]) -> str:
         lines = []
@@ -1091,7 +1159,7 @@ class FeedPipeline:
         token_path = self._resolve_github_models_token_path()
         try:
             return token_path.read_text(encoding="utf-8").strip()
-        except OSError:
+        except (OSError, UnicodeError):
             return ""
 
     def _github_token_source(self) -> str:
@@ -1183,11 +1251,8 @@ class FeedPipeline:
                 data = json.loads(candidate)
             except Exception:
                 continue
-            if isinstance(data, dict):
-                return {
-                    "title": str(data.get("title", "") or ""),
-                    "summary": str(data.get("summary", "") or ""),
-                }
+            if isinstance(data, dict) and all(isinstance(data.get(k), str) for k in ("title", "summary")):
+                return {"title": data["title"], "summary": data["summary"]}
         return None
 
     @staticmethod
@@ -1238,12 +1303,14 @@ class FeedPipeline:
             return ""
         if isinstance(result, str):
             return result.strip()
+        if getattr(result, "role", "") in ("err", "error"):
+            return ""
         completion_text = getattr(result, "completion_text", None)
         if isinstance(completion_text, str) and completion_text.strip():
             return completion_text.strip()
-        if isinstance(result, dict):
-            for key in ("text", "content", "message", "result"):
+        if isinstance(result, dict) and not result.get("error") and result.get("role") not in ("err", "error"):
+            for key in ("completion_text", "text", "content", "message", "result"):
                 value = result.get(key)
                 if isinstance(value, str) and value.strip():
                     return value.strip()
-        return str(result).strip()
+        return ""
