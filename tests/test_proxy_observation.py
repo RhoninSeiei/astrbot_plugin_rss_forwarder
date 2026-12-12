@@ -54,8 +54,8 @@ class UrllibProxyObservationTests(TestCase):
                 port.bind(("127.0.0.1", 0))
                 address = port.getsockname()[1]
                 with self.assertRaises(URLError) as caught:
-                    self.fetch(f"{scheme}://origin.invalid/feed", f"http://127.0.0.1:{address}", proxy_target="github")
-                self.reporter.begin_proxy_attempt.assert_called_once_with(component="plugin", target="github")
+                    self.fetch(f"{scheme}://origin.invalid/feed", f"http://127.0.0.1:{address}", proxy_target="twitter")
+                self.reporter.begin_proxy_attempt.assert_called_once_with(component="plugin", target="twitter")
                 args, kwargs = self.attempt.observe_sync_proxy_dial.call_args
                 connection, error = args
                 self.assertIsInstance(connection, connection_type)

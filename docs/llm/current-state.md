@@ -20,7 +20,7 @@
 - 推送目标可通过 `targets[].compact_mode` 覆盖轮询任务展示模式，支持同一任务内群聊简洁推送、私聊正常推送。
 - 多目标轮询任务的内容确认按 `job + target + item` 记录，单个目标发送失败时，后续轮询只补发未确认目标。
 - 持久化去重、启动延迟、历史条目抑制、失效 target 抑制。
-- 中文翻译增强，顺序为 `LLM -> Google Translate -> GitHub Models`。
+- 中文翻译增强，顺序为 `LLM -> Google Translate -> 原文`。
 - 日报任务 `daily_digests[]`，支持文本与图片两种发送形式。
 - 日报任务可通过 `daily_digests[].semantic_merge_enabled` 在生成日报前合并多个来源报道的同一事件。
 - 日报图片模式使用插件自身的 `Star.html_render`，并在渲染失败时回退文本日报。
@@ -62,7 +62,6 @@
 - 面板配置：`/volume1/docker/astrbot/data/cmd_config.json`
 - 去重状态：`/volume1/docker/astrbot/data/plugin_data/astrbot_plugin_rss_forwarder/state.json`
 - 旧状态兼容：首次使用新运行时注册名时，会从 `/volume1/docker/astrbot/data/plugin_data/astrbot_rss/state.json` 复制旧去重记录
-- GitHub token：`/volume1/docker/astrbot/data/github.token`
 
 ## 运维约束
 

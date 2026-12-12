@@ -71,6 +71,19 @@ class ConfigTranslationTests(unittest.TestCase):
         self.assertEqual(cfg.llm_timeout_seconds, 21)
         self.assertEqual(cfg.timeout, 21)
 
+    def test_translation_panel_matches_the_supported_configuration(self):
+        schema = json.loads((Path(__file__).resolve().parents[1] / "_conf_schema.json").read_text(encoding="utf-8"))
+        fields = schema["translation"]["items"]
+        self.assertEqual(set(fields), {
+            "llm_enabled", "llm_provider_id", "llm_timeout_seconds", "llm_profile",
+            "max_input_chars", "llm_proxy_mode", "llm_proxy_url",
+            "google_translate_enabled", "google_translate_api_key", "google_translate_target_lang",
+            "google_translate_timeout_seconds", "google_translate_proxy_mode", "google_translate_proxy_url",
+        })
+        cfg = RSSConfig.from_context(_minimal_runtime_conf())
+        for key, value in fields.items():
+            self.assertEqual(getattr(cfg, key), value["default"], key)
+
     def test_translation_section_overrides_legacy_keys(self):
         conf = _minimal_runtime_conf()
         conf.update(
@@ -82,12 +95,6 @@ class ConfigTranslationTests(unittest.TestCase):
                     "llm_provider_id": "provider-A",
                     "llm_proxy_mode": "custom",
                     "llm_proxy_url": "http://127.0.0.1:7891",
-                    "github_models_enabled": True,
-                    "github_models_model": "openai/gpt-4o-mini",
-                    "github_models_timeout_seconds": 13,
-                    "github_models_token_file": "tokens/github.token",
-                    "github_models_proxy_mode": "custom",
-                    "github_models_proxy_url": "http://127.0.0.1:7892",
                     "google_translate_enabled": True,
                     "google_translate_api_key": "k",
                     "google_translate_target_lang": "ja",
@@ -105,12 +112,6 @@ class ConfigTranslationTests(unittest.TestCase):
         self.assertEqual(cfg.llm_provider_id, "provider-A")
         self.assertEqual(cfg.llm_proxy_mode, "custom")
         self.assertEqual(cfg.llm_proxy_url, "http://127.0.0.1:7891")
-        self.assertTrue(cfg.github_models_enabled)
-        self.assertEqual(cfg.github_models_model, "openai/gpt-4o-mini")
-        self.assertEqual(cfg.github_models_timeout_seconds, 13)
-        self.assertEqual(cfg.github_models_token_file, "tokens/github.token")
-        self.assertEqual(cfg.github_models_proxy_mode, "custom")
-        self.assertEqual(cfg.github_models_proxy_url, "http://127.0.0.1:7892")
         self.assertTrue(cfg.google_translate_enabled)
         self.assertEqual(cfg.google_translate_api_key, "k")
         self.assertEqual(cfg.google_translate_target_lang, "ja")

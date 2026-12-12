@@ -40,24 +40,17 @@ class FeedPipeline:
         enriched.setdefault("_source_title", source.get("title", ""))
         enriched.setdefault("_source_summary", source.get("summary", ""))
 
-        (
-            translated,
-            selected_engine,
-            llm_reason,
-            github_reason,
-            google_reason,
-        ) = await self._translate_fields(entry, source)
+        translated, selected_engine, llm_reason, google_reason = await self._translate_fields(entry, source)
         if not translated:
             translated = self._build_fallback_fields(source)
             selected_engine = "fallback"
 
         logger.info(
-            "translation item=%s engine=%s llm=%s google=%s github=%s",
+            "translation item=%s engine=%s llm=%s google=%s",
             self._item_ref(entry),
             selected_engine,
             llm_reason or "-",
             google_reason or "-",
-            github_reason or "-",
         )
 
         if translated.get("title"):
@@ -94,16 +87,6 @@ class FeedPipeline:
                 "ok": False,
                 "latency_ms": 0,
                 "error": "",
-                "preview": "",
-            },
-            "github": {
-                "enabled": False,
-                "timeout_seconds": int(self._config.github_models_timeout_seconds),
-                "model": str(self._config.github_models_model),
-                "token_source": "",
-                "ok": False,
-                "latency_ms": 0,
-                "error": "retired",
                 "preview": "",
             },
         }
@@ -272,28 +255,21 @@ class FeedPipeline:
         self,
         entry: dict[str, Any],
         source: dict[str, str],
-    ) -> tuple[dict[str, str], str, str, str, str]:
+    ) -> tuple[dict[str, str], str, str, str]:
         llm_reason = "llm_disabled"
-        github_reason = "retired"
         google_reason = "google_disabled"
 
         if self._config.llm_enabled:
             llm_fields, llm_reason = await self._try_llm_translate_fields(entry, source)
             if llm_fields:
-                return (
-                    llm_fields,
-                    "llm",
-                    llm_reason,
-                    github_reason,
-                    "skipped_after_llm_success",
-                )
+                return llm_fields, "llm", llm_reason, "skipped_after_llm_success"
 
         if self._config.google_translate_enabled:
             google_fields, google_reason = await self._try_google_translate_fields(source)
             if google_fields:
-                return google_fields, "google", llm_reason, github_reason, google_reason
+                return google_fields, "google", llm_reason, google_reason
 
-        return {}, "fallback", llm_reason, github_reason, google_reason
+        return {}, "fallback", llm_reason, google_reason
 
     async def _try_llm_daily_digest_content(
         self,
@@ -495,14 +471,8 @@ class FeedPipeline:
         return output
 
     def _build_google_opener(self):
-        return self._build_proxy_opener(
-            self._config.google_translate_proxy_mode,
-            self._config.google_translate_proxy_url,
-        )
-
-    def _build_proxy_opener(self, mode: str, proxy_url: str, *, target="generic"):
-        normalized_mode = str(mode or "system").strip().lower()
-        normalized_proxy_url = str(proxy_url or "").strip()
+        normalized_mode = str(self._config.google_translate_proxy_mode or "system").strip().lower()
+        normalized_proxy_url = str(self._config.google_translate_proxy_url or "").strip()
 
         if normalized_mode == "off":
             return build_opener(ProxyHandler({}))
@@ -514,7 +484,7 @@ class FeedPipeline:
                 ProxyHandler(
                     {"http": normalized_proxy_url, "https": normalized_proxy_url}
                 ),
-                *urllib_proxy_handlers(self.context, target=target),
+                *urllib_proxy_handlers(self.context),
             )
 
         return build_opener()
@@ -562,7 +532,6 @@ class FeedPipeline:
             selected_engine = "fallback"
             llm_reason = "skipped_for_aggregate_fallback"
             google_reason = "google_disabled"
-            github_reason = "retired"
 
             if self._config.google_translate_enabled:
                 translated, google_reason = await self._try_google_translate_fields(source)
@@ -580,12 +549,11 @@ class FeedPipeline:
             translated_items.append(enriched)
 
             logger.info(
-                "aggregate fallback translation item=%s engine=%s llm=%s google=%s github=%s",
+                "aggregate fallback translation item=%s engine=%s llm=%s google=%s",
                 self._item_ref(raw_item),
                 selected_engine,
                 llm_reason,
                 google_reason,
-                github_reason,
             )
 
         if len(translated_items) < len(prepared_items):

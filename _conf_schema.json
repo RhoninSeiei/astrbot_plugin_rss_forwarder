@@ -523,7 +523,7 @@
       "google_translate_enabled": {
         "type": "bool",
         "default": false,
-        "description": "启用 Google 翻译第一后备"
+        "description": "启用 Google 翻译后备"
       },
       "google_translate_api_key": {
         "type": "string",
@@ -558,46 +558,6 @@
         "type": "string",
         "default": "",
         "description": "Google 翻译自定义代理地址",
-        "hint": "示例：http://127.0.0.1:7890（仅 custom 生效）"
-      },
-      "github_models_enabled": {
-        "type": "bool",
-        "default": false,
-        "description": "GitHub Models（已退役，仅保留旧配置）",
-        "hint": "原开关和以下 GitHub Models 设置均不再生效，不会读取令牌或发起请求。"
-      },
-      "github_models_model": {
-        "type": "string",
-        "default": "openai/gpt-4o-mini",
-        "description": "GitHub Models 模型 ID",
-        "hint": "示例：openai/gpt-4o-mini"
-      },
-      "github_models_timeout_seconds": {
-        "type": "int",
-        "default": 15,
-        "description": "GitHub Models 超时（秒）"
-      },
-      "github_models_token_file": {
-        "type": "string",
-        "default": "github.token",
-        "description": "GitHub token 文件路径",
-        "hint": "相对路径按 AstrBot data 目录解析，例如 github.token -> data/github.token"
-      },
-      "github_models_proxy_mode": {
-        "type": "string",
-        "default": "system",
-        "options": [
-          "off",
-          "system",
-          "custom"
-        ],
-        "description": "GitHub Models 代理模式",
-        "hint": "off=不走代理，system=使用系统代理，custom=使用下方代理地址"
-      },
-      "github_models_proxy_url": {
-        "type": "string",
-        "default": "",
-        "description": "GitHub Models 自定义代理地址",
         "hint": "示例：http://127.0.0.1:7890（仅 custom 生效）"
       }
     }

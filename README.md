@@ -230,12 +230,11 @@ AstrBot v4.24.1 已支持 Plugin Pages。在该版本中，入口可能显示页
   - `llm_profile`：LLM profile（高级）
   - `max_input_chars`：传给翻译器的最大输入字符数
   - `llm_proxy_mode` / `llm_proxy_url`：LLM 独立代理（尽力，是否生效取决于 Provider）
-  - `google_translate_enabled`：是否启用 Google 翻译第一后备
+  - `google_translate_enabled`：是否启用 Google 翻译后备
   - `google_translate_api_key`：Google Cloud Translation API Key
   - `google_translate_target_lang`：目标语言（默认 `zh-CN`）
   - `google_translate_timeout_seconds`：Google 超时
   - `google_translate_proxy_mode` / `google_translate_proxy_url`：Google 独立代理
-  - `github_models_*`：仅保留旧配置。[GitHub Models 已退役](https://docs.github.com/en/github-models)，插件不会读取令牌或调用该服务。
 - 其他
   - `dedup_ttl_seconds`
   - `startup_delay_seconds`

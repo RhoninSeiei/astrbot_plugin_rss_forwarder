@@ -64,10 +64,7 @@ The plugin ships `_conf_schema.json`, so all major settings can be edited from A
 - `daily_digests[]`
 - `translation.llm_*`
 - `translation.google_translate_*`
-- `translation.github_models_*`
 - `dedup_ttl_seconds`, `startup_delay_seconds`, `render_mode`, `summary_max_chars`, `render_card_template`
-
-[GitHub Models was retired](https://docs.github.com/en/github-models). Existing GitHub Models settings are retained for compatibility. The plugin no longer reads the token or calls that service.
 
 Key translation fields:
 

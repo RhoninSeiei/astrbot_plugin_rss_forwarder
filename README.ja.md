@@ -63,12 +63,9 @@ Twitter 専用運用、チャット内でのフォロー管理、リンク認識
 - `daily_digests[]`
 - `translation.llm_*`
 - `translation.google_translate_*`
-- `translation.github_models_*`
 - `dedup_ttl_seconds`
 - `startup_delay_seconds`
 - `render_mode` / `summary_max_chars` / `render_card_template`
-
-[GitHub Models は提供を終了しました](https://docs.github.com/en/github-models)。旧設定は互換性のために保持されますが、トークンの読み取りやリクエストの送信は行いません。
 
 主な翻訳項目:
 

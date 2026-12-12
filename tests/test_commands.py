@@ -224,8 +224,9 @@ class CommandsTests(unittest.IsolatedAsyncioTestCase):
         )}
         commands.scheduler.storage.get_daily_digest_status.return_value = {"last_error": private_detail}
         commands.scheduler.test_translation.return_value = {
-            "config": {"github_models_proxy_mode": "custom"},
-            "github": {"ok": False, "provider_id": private_detail, "error": private_detail, "preview": private_detail},
+            "config": {"llm_proxy_mode": "custom"},
+            "llm": {"ok": False, "provider_id": private_detail, "error": private_detail, "preview": private_detail},
+            "google": {"ok": False, "error": private_detail},
         }
         for origin in ("test:GroupMessage:1", "test:FriendMessage:2"):
             for command in ("/rss status", "/rss list", "/rss run job", "/rss test sample"):
@@ -235,7 +236,7 @@ class CommandsTests(unittest.IsolatedAsyncioTestCase):
                     [answer] = [r async for r in commands.rss_router(event)]
                     self.assertNotIn(private_detail, answer)
                     self.assertNotIn("proxy", answer)
-                    self.assertNotIn("GitHub", answer)
+                    self.assertNotIn("Google", answer)
                     if command.startswith("/rss test"):
                         self.assertEqual(answer, "暂时无法完成此请求，请稍后重试。")
 

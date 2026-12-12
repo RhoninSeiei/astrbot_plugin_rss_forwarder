@@ -201,7 +201,7 @@ class RSSCommands:
             report = await self.scheduler.test_translation(sample_text=sample_text)
             success = not report.get("error") and any(
                 isinstance(result, dict) and result.get("ok") is True
-                for result in (report.get("llm"), report.get("google"), report.get("github"))
+                for result in (report.get("llm"), report.get("google"))
             )
         except Exception:
             success = False

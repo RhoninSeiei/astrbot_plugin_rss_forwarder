@@ -42,7 +42,7 @@
 内容处理层。负责：
 
 - 标题与摘要清洗。
-- LLM、Google、GitHub Models 翻译与日报总结。
+- LLM、Google 翻译与日报总结。
 - 回退策略与诊断结果生成。
 
 ### `semantic_dedup.py`
